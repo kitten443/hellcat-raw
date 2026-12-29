@@ -29,6 +29,35 @@ HTTP-запрос.
 это был невалидный трафик. Здесь только валидные хендшейки. «Жёсткость»
 достигается числом воркеров и rate-лимитом, а не мусорными пакетами.
 
+## Установка
+
+`install.sh` собирает checkout с Go 1.26+ **или** скачивает готовый
+release-бинарник. Xray не нужен и не устанавливается.
+
+```bash
+# из git-checkout: собрать и поставить system-wide
+sudo ./install.sh
+
+# user-local сборка
+./install.sh --user
+
+# готовый release (Go не нужен; Linux amd64/arm64)
+curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
+
+# готовый release из checkout
+sudo ./install.sh --prebuilt --version v0.8.1
+
+# другой prefix / не ставить Go и утилиты
+sudo ./install.sh --prefix /opt
+sudo ./install.sh --no-deps
+```
+
+Опции: `--user`, `--prefix DIR`, `--prebuilt`, `--version TAG`, `--no-deps`.
+При запуске через `curl | bash` checkout отсутствует, поэтому автоматически
+выбирается prebuilt-режим. Готовые бинарники — Linux `amd64`/`arm64`; для
+остальных архитектур нужна сборка из исходников.
+
 ## Сборка
 
 Требуется Go 1.26+ (из-за текущих QUIC/gVisor-зависимостей).

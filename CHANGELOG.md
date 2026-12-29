@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.1] — 2026-12-30
+
+- Added `install.sh`: builds the checkout with Go 1.26+ or installs a prebuilt
+  release binary (Linux amd64/arm64), supports `--user`, `--prefix`,
+  `--prebuilt`, `--version`, `--no-deps`, checksum verification and piped
+  `curl | bash` installation.
+- README install documentation.
+
 ## [0.8.0] — 2026-12-29
 
 - VLESS Encryption support: `mlkem768x25519plus` client with X25519 or

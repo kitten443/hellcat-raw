@@ -28,6 +28,35 @@ The `syn` / `ack` / `flood` modes from the old Hellcat-v2 sketch are intentional
 not reproduced: they were invalid protocol traffic. This tool only sends valid
 handshakes. "Intensity" comes from concurrency and rate, not from junk packets.
 
+## Install
+
+`install.sh` builds the checkout with Go 1.26+ **or** downloads a prebuilt
+release binary. It does **not** install or require Xray.
+
+```bash
+# from a git checkout: build and install system-wide
+sudo ./install.sh
+
+# user-local build
+./install.sh --user
+
+# prebuilt release (no Go needed; Linux amd64/arm64)
+curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
+
+# prebuilt from the checkout
+sudo ./install.sh --prebuilt --version v0.8.1
+
+# custom prefix / skip installing tools/Go
+sudo ./install.sh --prefix /opt
+sudo ./install.sh --no-deps
+```
+
+Options: `--user`, `--prefix DIR`, `--prebuilt`, `--version TAG`,
+`--no-deps`. A curl-piped script has no checkout, so it selects prebuilt mode
+automatically. Prebuilt binaries are ready for Linux `amd64`/`arm64`; other
+architectures need the source build.
+
 ## Build
 
 Go 1.26+ is required by the current QUIC/gVisor dependencies.
