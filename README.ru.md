@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.
 curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
 
 # готовый release из checkout
-sudo ./install.sh --prebuilt --version v0.8.1
+sudo ./install.sh --prebuilt --version v0.8.2
 
 # другой prefix / не ставить Go и утилиты
 sudo ./install.sh --prefix /opt
@@ -344,11 +344,11 @@ Shadowsocks, прямые прокси). Hysteria2 и MASQUE использую�
 | `-scy` | `auto` | Шифр VMess. |
 | `-aid` | `0` | VMess alterId. |
 | `-clients` | `50` | Число воркеров. |
-| `-duration` | `30s` | Время работы; `0` — до `Ctrl+C`. |
+| `-duration` | `30s` | Время работы. Принимает `30s`, `16m40s` или просто секунды, например `1000`; `0` — до `Ctrl+C`. |
 | `-rate` | `0` | Общий лимит запросов в секунду; `0` — без лимита. |
 | `-target` | `https://www.google.com/` | HTTP(S)-URL, запрашиваемый через прокси. |
 | `-insecure` | `true` | Не проверять TLS-сертификаты прокси и цели. |
-| `-timeout` | `30s` | Таймаут одного запроса. |
+| `-timeout` | `30s` | Таймаут запроса. Принимает `30s` или просто секунды. |
 | `-version` | — | Показать версию. |
 
 ## Как это работает

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.2] — 2026-12-30
+
+- `-duration` and `-timeout` now accept bare seconds (`-duration 1000` =
+  1000 seconds), matching the HellCat v3 CLI convention, as well as Go
+  durations (`1000s`, `16m40s`). Previously `-duration 1000` failed with
+  `invalid value "1000" for flag -duration`.
+- Unit test for the duration parser.
+
 ## [0.8.1] — 2026-12-30
 
 - Added `install.sh`: builds the checkout with Go 1.26+ or installs a prebuilt

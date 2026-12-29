@@ -43,11 +43,13 @@ func Main(version string) {
 	scy := flag.String("scy", "auto", "legacy mode VMess cipher")
 	aid := flag.Int("aid", 0, "legacy mode VMess alterId")
 	clients := flag.Int("clients", 50, "number of concurrent workers")
-	duration := flag.Duration("duration", 30*time.Second, "test duration (0 = until signal)")
+	duration := durationFlag{d: 30 * time.Second}
+	flag.Var(&duration, "duration", "test duration: 30s, bare seconds like 1000, or 0 = until signal")
 	rate := flag.Int("rate", 0, "global request limit per second (0 = unlimited)")
 	target := flag.String("target", "https://www.google.com/", "HTTP(S) target URL")
 	insecure := flag.Bool("insecure", true, "skip TLS certificate verification (proxy and target)")
-	timeout := flag.Duration("timeout", 30*time.Second, "per-request timeout")
+	timeout := durationFlag{d: 30 * time.Second}
+	flag.Var(&timeout, "timeout", "per-request timeout: 30s or bare seconds")
 	showVersion := flag.Bool("version", false, "print version and exit")
 	flag.Parse()
 
@@ -63,11 +65,11 @@ func Main(version string) {
 		logf("rate cannot be negative")
 		os.Exit(2)
 	}
-	if *duration < 0 {
+	if duration.d < 0 {
 		logf("duration cannot be negative")
 		os.Exit(2)
 	}
-	if *timeout <= 0 {
+	if timeout.d <= 0 {
 		logf("timeout must be positive")
 		os.Exit(2)
 	}
@@ -136,8 +138,8 @@ func Main(version string) {
 	defer stop()
 	ctx := baseCtx
 	var cancel context.CancelFunc
-	if *duration > 0 {
-		ctx, cancel = context.WithTimeout(baseCtx, *duration)
+	if duration.d > 0 {
+		ctx, cancel = context.WithTimeout(baseCtx, duration.d)
 		defer cancel()
 	}
 
@@ -146,7 +148,7 @@ func Main(version string) {
 		Rate:     *rate,
 		Target:   targetURL,
 		Insecure: *insecure,
-		Timeout:  *timeout,
+		Timeout:  timeout.d,
 	}); err != nil {
 		logf("%v", err)
 		os.Exit(1)
@@ -307,4 +309,40 @@ func normalizeTarget(raw string) (string, error) {
 		return "", fmt.Errorf("target must be an http(s) URL with a host")
 	}
 	return raw, nil
+}
+
+// durationFlag accepts both Go durations ("30s", "16m40s") and bare seconds
+// ("1000"), matching the HellCat v3 CLI convention.
+type durationFlag struct {
+	d time.Duration
+}
+
+func (f *durationFlag) String() string {
+	if f == nil {
+		return "0s"
+	}
+	return f.d.String()
+}
+
+func (f *durationFlag) Set(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fmt.Errorf("empty duration")
+	}
+	if d, err := time.ParseDuration(raw); err == nil {
+		if d < 0 {
+			return fmt.Errorf("duration cannot be negative")
+		}
+		f.d = d
+		return nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: use 30s, 16m40s or bare seconds", raw)
+	}
+	if n < 0 {
+		return fmt.Errorf("duration cannot be negative")
+	}
+	f.d = time.Duration(n) * time.Second
+	return nil
 }

@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.
 curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
 
 # prebuilt from the checkout
-sudo ./install.sh --prebuilt --version v0.8.1
+sudo ./install.sh --prebuilt --version v0.8.2
 
 # custom prefix / skip installing tools/Go
 sudo ./install.sh --prefix /opt
@@ -347,11 +347,11 @@ are not generated.
 | `-scy` | `auto` | VMess cipher. |
 | `-aid` | `0` | VMess alterId. |
 | `-clients` | `50` | Number of concurrent workers. |
-| `-duration` | `30s` | Run time; `0` runs until `Ctrl+C`. |
+| `-duration` | `30s` | Run time. Accepts `30s`, `16m40s`, or bare seconds like `1000`; `0` runs until `Ctrl+C`. |
 | `-rate` | `0` | Global requests per second; `0` = unlimited. |
 | `-target` | `https://www.google.com/` | HTTP(S) URL requested through each proxy. |
 | `-insecure` | `true` | Skip TLS verification for proxy and target. |
-| `-timeout` | `30s` | Per-request timeout. |
+| `-timeout` | `30s` | Per-request timeout. Accepts `30s` or bare seconds. |
 | `-version` | — | Print version. |
 
 ## How it works

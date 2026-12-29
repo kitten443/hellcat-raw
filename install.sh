@@ -13,7 +13,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | sudo bash
 #   sudo ./install.sh --prefix /opt   # install to /opt/bin
 #   sudo ./install.sh --no-deps       # do not install Go/tools
-#   sudo ./install.sh --prebuilt --version v0.8.1
+#   sudo ./install.sh --prebuilt --version v0.8.2
 #
 set -euo pipefail
 
