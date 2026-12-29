@@ -29,6 +29,8 @@ handshakes. "Intensity" comes from concurrency and rate, not from junk packets.
 
 ## Build
 
+Go 1.26+ is required by the current QUIC/gVisor dependencies.
+
 ```bash
 go install github.com/kitten443/hellcat-raw@latest
 # or

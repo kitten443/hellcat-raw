@@ -29,6 +29,8 @@ Xray-специфичный транспорт или дополнительны
 
 ## Сборка
 
+Требуется Go 1.26+ (из-за текущих QUIC/gVisor-зависимостей).
+
 ```bash
 go install github.com/kitten443/hellcat-raw@latest
 # или
