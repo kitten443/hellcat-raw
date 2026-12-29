@@ -1,0 +1,96 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"testing"
+)
+
+const testUUID = "27848739-7e62-4138-9fd3-098a63964b6b"
+
+func TestParseVLESSLink(t *testing.T) {
+	ep, err := parseLink("vless://" + testUUID + "@example.com:443?type=ws&security=tls&sni=edge.example.com&path=%2Fws&host=cdn.example.com#node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Proto != "vless" || ep.Server != "example.com" || ep.Port != 443 || !ep.TLS || ep.Mode != "ws" || ep.WSPath != "/ws" || ep.WSHost != "cdn.example.com" || ep.SNI != "edge.example.com" {
+		t.Fatalf("unexpected endpoint: %+v", ep)
+	}
+}
+
+func TestParseVMessJSONLink(t *testing.T) {
+	ep, err := parseLink("vmess://eyJ2IjoiMiIsImFkZCI6ImV4YW1wbGUuY29tIiwicG9ydCI6IjQ0MyIsImlkIjoiMjc4NDg3MzktN2U2Mi00MTM4LTlmZDMtMDk4YTYzOTY0YjZiIiwibmV0Ijoid3MiLCJwYXRoIjoiL3dzIiwidGxzIjoidGxzIiwic25pIjoiZXhhbXBsZS5jb20ifQ==")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Proto != "vmess" || ep.Server != "example.com" || ep.Port != 443 || ep.Mode != "ws" || !ep.TLS {
+		t.Fatalf("unexpected endpoint: %+v", ep)
+	}
+}
+
+func TestParseShadowsocksLink(t *testing.T) {
+	ep, err := parseLink("ss://YWVzLTI1Ni1nY206c2VjcmV0@example.com:8388#ss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Proto != "ss" || ep.Server != "example.com" || ep.Port != 8388 || ep.Method != "aes-256-gcm" || ep.Password != "secret" {
+		t.Fatalf("unexpected endpoint: %+v", ep)
+	}
+}
+
+func TestParseUUID(t *testing.T) {
+	got, err := parseUUID(strings.ToUpper(testUUID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := hex.DecodeString(strings.ReplaceAll(testUUID, "-", ""))
+	if !bytes.Equal(got[:], want) {
+		t.Fatalf("uuid mismatch: %x != %x", got, want)
+	}
+	if _, err := parseUUID("not-a-uuid"); err == nil {
+		t.Fatal("expected an error")
+	}
+}
+
+func TestBuildVLESSRequest(t *testing.T) {
+	uuid, _ := parseUUID(testUUID)
+	request, err := buildVLESSRequest(uuid, "1.2.3.4", 443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(request) != 1+16+1+1+2+1+4 {
+		t.Fatalf("unexpected length %d", len(request))
+	}
+	if request[0] != 0 || request[17] != 0 || request[18] != 1 || request[19] != 0x01 || request[20] != 0xbb {
+		t.Fatalf("unexpected header: %x", request[:21])
+	}
+}
+
+func TestBuildTrojanRequest(t *testing.T) {
+	request, err := buildTrojanRequest("secret", "1.2.3.4", 443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum224([]byte("secret"))
+	wantPrefix := hex.EncodeToString(sum[:]) + "\r\n\x01\x01\x01\x02\x03\x04\x01\xbb\r\n"
+	if string(request) != wantPrefix {
+		t.Fatalf("unexpected request:\n got %q\nwant %q", request, wantPrefix)
+	}
+}
+
+func TestNormalizeTarget(t *testing.T) {
+	cases := map[string]string{
+		"example.com:443":       "https://example.com:443",
+		"example.com:8080/a":    "http://example.com:8080/a",
+		"https://example.com/":  "https://example.com/",
+		"http://127.0.0.1:8080": "http://127.0.0.1:8080",
+	}
+	for input, want := range cases {
+		got, err := normalizeTarget(input)
+		if err != nil || got != want {
+			t.Errorf("normalizeTarget(%q) = %q, %v; want %q", input, got, err, want)
+		}
+	}
+}

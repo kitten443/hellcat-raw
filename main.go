@@ -1,0 +1,254 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/url"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+)
+
+var version = "0.1.0"
+
+func main() {
+	log.SetFlags(0)
+	logf("hellcat-raw %s", version)
+
+	link := flag.String("url", "", "single proxy link (vless://, vmess://, trojan://, ss://)")
+	list := flag.String("list", "", "file with one proxy link per line ('-' reads stdin)")
+	proto := flag.String("proto", "vless", "legacy mode protocol: vless, vmess, trojan, ss")
+	server := flag.String("server", "127.0.0.1", "legacy mode server address")
+	port := flag.Int("port", 443, "legacy mode server port")
+	uuidFlag := flag.String("uuid", "", "legacy mode VLESS/VMess UUID")
+	password := flag.String("password", "", "legacy mode Trojan/SS password")
+	method := flag.String("method", "aes-256-gcm", "legacy mode Shadowsocks cipher")
+	mode := flag.String("mode", "tcp", "legacy mode transport: tcp or ws")
+	wsPath := flag.String("wspath", "/", "legacy mode WebSocket path")
+	useTLS := flag.Bool("tls", true, "legacy mode TLS/WSS")
+	sni := flag.String("sni", "", "TLS server name (default: server address)")
+	scy := flag.String("scy", "auto", "legacy mode VMess cipher")
+	aid := flag.Int("aid", 0, "legacy mode VMess alterId")
+	clients := flag.Int("clients", 50, "number of concurrent workers")
+	duration := flag.Duration("duration", 30*time.Second, "test duration (0 = until signal)")
+	rate := flag.Int("rate", 0, "global request limit per second (0 = unlimited)")
+	target := flag.String("target", "https://www.google.com/", "HTTP(S) target URL")
+	insecure := flag.Bool("insecure", true, "skip TLS certificate verification (proxy and target)")
+	timeout := flag.Duration("timeout", 30*time.Second, "per-request timeout")
+	showVersion := flag.Bool("version", false, "print version and exit")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Println("hellcat-raw", version)
+		return
+	}
+	if *clients < 1 {
+		logf("clients must be at least 1")
+		os.Exit(2)
+	}
+	if *rate < 0 {
+		logf("rate cannot be negative")
+		os.Exit(2)
+	}
+	if *duration < 0 {
+		logf("duration cannot be negative")
+		os.Exit(2)
+	}
+	if *timeout <= 0 {
+		logf("timeout must be positive")
+		os.Exit(2)
+	}
+	targetURL, err := normalizeTarget(*target)
+	if err != nil {
+		logf("%v", err)
+		os.Exit(2)
+	}
+
+	tlsSet := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "tls" {
+			tlsSet = true
+		}
+	})
+
+	var endpoints []*Endpoint
+	if *link != "" || *list != "" {
+		if *link != "" {
+			ep, err := parseLink(*link)
+			if err != nil {
+				logf("invalid link: %v", err)
+				os.Exit(2)
+			}
+			ep.Insecure = ep.Insecure || *insecure
+			endpoints = append(endpoints, ep)
+		}
+		if *list != "" {
+			listed, err := loadLinks(*list)
+			if err != nil {
+				logf("%v", err)
+				os.Exit(2)
+			}
+			for _, ep := range listed {
+				ep.Insecure = ep.Insecure || *insecure
+				endpoints = append(endpoints, ep)
+			}
+		}
+	} else {
+		ep, err := endpointFromFlags(*proto, *server, *port, *uuidFlag, *password, *method, *mode, *wsPath, *sni, *scy, *aid, *useTLS, *insecure, tlsSet)
+		if err != nil {
+			logf("%v", err)
+			os.Exit(2)
+		}
+		endpoints = append(endpoints, ep)
+	}
+	if len(endpoints) == 0 {
+		logf("no proxy links found")
+		os.Exit(2)
+	}
+
+	baseCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx := baseCtx
+	var cancel context.CancelFunc
+	if *duration > 0 {
+		ctx, cancel = context.WithTimeout(baseCtx, *duration)
+		defer cancel()
+	}
+
+	if err := run(ctx, endpoints, RunOptions{
+		Clients:  *clients,
+		Rate:     *rate,
+		Target:   targetURL,
+		Insecure: *insecure,
+		Timeout:  *timeout,
+	}); err != nil {
+		logf("%v", err)
+		os.Exit(1)
+	}
+}
+
+func endpointFromFlags(proto, server string, port int, uuidFlag, password, method, mode, wsPath, sni, scy string, aid int, useTLS, insecure, tlsSet bool) (*Endpoint, error) {
+	proto = strings.ToLower(strings.TrimSpace(proto))
+	switch proto {
+	case "vless", "vmess", "trojan", "ss":
+	default:
+		return nil, fmt.Errorf("protocol %q is not implemented yet (use vless, vmess, trojan or ss)", proto)
+	}
+	if err := validateHost(server); err != nil {
+		return nil, err
+	}
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("invalid port %d", port)
+	}
+	mode = normalizeMode(mode)
+	if mode != "tcp" && mode != "ws" {
+		return nil, fmt.Errorf("transport %q is not supported (use tcp or ws)", mode)
+	}
+	if wsPath == "" {
+		wsPath = "/"
+	}
+	if sni == "" {
+		sni = server
+	}
+	ep := &Endpoint{
+		Proto:    proto,
+		Server:   server,
+		Port:     port,
+		TLS:      useTLS,
+		Insecure: insecure,
+		SNI:      sni,
+		Mode:     mode,
+		WSPath:   wsPath,
+		UUID:     strings.TrimSpace(uuidFlag),
+		Password: password,
+		Method:   strings.TrimSpace(method),
+		Security: strings.TrimSpace(scy),
+		AlterID:  aid,
+	}
+	if proto == "ss" && !tlsSet {
+		ep.TLS = false
+	}
+	if ep.Security == "" {
+		ep.Security = "auto"
+	}
+	if ep.Method == "" {
+		ep.Method = "aes-256-gcm"
+	}
+	switch proto {
+	case "vless", "vmess":
+		if ep.UUID == "" {
+			return nil, fmt.Errorf("%s: -uuid is required for a valid handshake", proto)
+		}
+		if proto == "vless" {
+			if _, err := parseUUID(ep.UUID); err != nil {
+				return nil, fmt.Errorf("vless: %w", err)
+			}
+		}
+	case "trojan", "ss":
+		if ep.Password == "" {
+			return nil, fmt.Errorf("%s: -password is required for a valid handshake", proto)
+		}
+	}
+	return ep, nil
+}
+
+func loadLinks(path string) ([]*Endpoint, error) {
+	var reader *os.File
+	var err error
+	if path == "-" {
+		reader = os.Stdin
+	} else {
+		reader, err = os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("open link list: %w", err)
+		}
+		defer reader.Close()
+	}
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var endpoints []*Endpoint
+	for line := 1; scanner.Scan(); line++ {
+		raw := strings.TrimSpace(strings.TrimPrefix(scanner.Text(), "\ufeff"))
+		if raw == "" || strings.HasPrefix(raw, "#") {
+			continue
+		}
+		ep, err := parseLink(raw)
+		if err != nil {
+			logf("line %d: %v", line, err)
+			continue
+		}
+		endpoints = append(endpoints, ep)
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("read link list: %w", err)
+	}
+	return endpoints, nil
+}
+
+func normalizeTarget(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("target URL is empty")
+	}
+	if !strings.Contains(raw, "://") {
+		if _, port, err := net.SplitHostPort(raw); err == nil && port == "443" {
+			raw = "https://" + raw
+		} else {
+			raw = "http://" + raw
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("invalid target URL: %w", err)
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("target must be an http(s) URL with a host")
+	}
+	return raw, nil
+}
