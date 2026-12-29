@@ -16,13 +16,16 @@ import (
 	"time"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 func main() {
 	log.SetFlags(0)
 
-	link := flag.String("url", "", "single proxy link (vless://, vmess://, trojan://, ss://)")
+	link := flag.String("url", "", "single proxy link (vless://, vmess://, trojan://, ss://, hysteria2://, masque://, socks5://, socks4://, http://, https://)")
 	list := flag.String("list", "", "file with one proxy link per line ('-' reads stdin)")
+	var proxyFlags stringList
+	flag.Var(&proxyFlags, "proxy", "upstream TCP proxy URL (socks5://, socks4://, http://, https://); repeat for a chain")
+	proxyFile := flag.String("proxy-file", "", "file with upstream proxy URLs, one per line")
 	proto := flag.String("proto", "vless", "legacy mode protocol: vless, vmess, trojan, ss, hysteria2, masque")
 	server := flag.String("server", "127.0.0.1", "legacy mode server address")
 	port := flag.Int("port", 443, "legacy mode server port")
@@ -111,6 +114,19 @@ func main() {
 	if len(endpoints) == 0 {
 		logf("no proxy links found")
 		os.Exit(2)
+	}
+	upstreams, err := loadProxySpecs(proxyFlags, *proxyFile, *insecure)
+	if err != nil {
+		logf("%v", err)
+		os.Exit(2)
+	}
+	for _, ep := range endpoints {
+		if len(upstreams) > 0 {
+			ep.Upstreams = upstreams
+		}
+		if ep.Proxy != nil {
+			ep.Proxy.Insecure = ep.Insecure
+		}
 	}
 
 	baseCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

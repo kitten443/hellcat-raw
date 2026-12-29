@@ -32,6 +32,13 @@ func proxyTLSConfig(ep *Endpoint) *tls.Config {
 	}
 }
 
+func dialServerTCP(ctx context.Context, ep *Endpoint) (net.Conn, error) {
+	if len(ep.Upstreams) == 0 {
+		return (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", ep.address())
+	}
+	return dialProxyChain(ctx, ep.Upstreams, ep.address())
+}
+
 func dialUpstream(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 	if ep.Mode == "ws" {
 		return dialWebSocket(ctx, ep)
@@ -39,8 +46,7 @@ func dialUpstream(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 	if ep.Mode == "httpupgrade" {
 		return dialHTTPUpgrade(ctx, ep)
 	}
-	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", ep.address())
+	conn, err := dialServerTCP(ctx, ep)
 	if err != nil {
 		return nil, err
 	}
@@ -73,6 +79,9 @@ func dialWebSocket(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 	dialer := websocket.Dialer{
 		HandshakeTimeout: dialTimeout,
 		Proxy:            nil,
+		NetDialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dialServerTCP(ctx, ep)
+		},
 	}
 	if ep.TLS {
 		dialer.TLSClientConfig = proxyTLSConfig(ep)
@@ -179,8 +188,7 @@ func (c *wsConn) SetWriteDeadline(t time.Time) error {
 }
 
 func dialHTTPUpgrade(ctx context.Context, ep *Endpoint) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", ep.address())
+	conn, err := dialServerTCP(ctx, ep)
 	if err != nil {
 		return nil, err
 	}

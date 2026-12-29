@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0] — 2026-12-29
+
+- Direct SOCKS5/SOCKS5h, SOCKS4/4a, HTTP and HTTPS proxy endpoints
+  (`socks5://...`, `socks4://...`, `http://...`, `https://...`).
+- Repeatable `-proxy` / `-proxy-file` upstream chains for TCP-based protocols and
+  transports (CONNECT/SOCKS5/SOCKS4).
+- Proxy authentication (user:pass), HTTPS proxy TLS and SOCKS4a domain targets.
+- Clearly rejects proxy chaining for UDP/QUIC protocols (Hysteria2, MASQUE).
+- Tests and documentation for direct proxies and chains.
+
 ## [0.2.0] — 2026-12-29
 
 - Hysteria2 (QUIC/UDP) with TLS, auth and optional Salamander obfuscation.

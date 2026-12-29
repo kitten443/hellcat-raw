@@ -38,6 +38,8 @@ type Endpoint struct {
 	Path         string // masque CONNECT-IP path
 	RemoteDNS    []string
 	MTU          int
+	Proxy        *ProxySpec  // direct SOCKS/HTTP outbound (no VLESS/Trojan/etc.)
+	Upstreams    []ProxySpec // optional TCP proxy chain to reach this endpoint
 }
 
 func (e *Endpoint) address() string {
@@ -63,10 +65,15 @@ func parseLink(raw string) (*Endpoint, error) {
 		return parseHysteria2Link(raw)
 	case strings.HasPrefix(lower, "masque://"):
 		return parseMasqueLink(raw)
+	case strings.HasPrefix(lower, "socks5://"), strings.HasPrefix(lower, "socks5h://"),
+		strings.HasPrefix(lower, "socks4://"), strings.HasPrefix(lower, "socks4a://"),
+		strings.HasPrefix(lower, "socks://"), strings.HasPrefix(lower, "http://"),
+		strings.HasPrefix(lower, "https://"):
+		return parseProxyLink(raw)
 	case strings.HasPrefix(lower, "tuic://"):
 		return nil, fmt.Errorf("tuic is not supported by xray-core either")
 	}
-	return nil, fmt.Errorf("unsupported scheme (expected vless, vmess, trojan or ss)")
+	return nil, fmt.Errorf("unsupported scheme (expected vless, vmess, trojan, ss, hysteria2, masque, socks5, socks4, http or https)")
 }
 
 func parseVLESSLink(raw string) (*Endpoint, error) {

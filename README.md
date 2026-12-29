@@ -17,6 +17,8 @@ Use it only on infrastructure you own or are explicitly allowed to test.
 | Shadowsocks | TCP | AEAD and Shadowsocks 2022 ciphers; SIP003 plugins are not supported |
 | Hysteria2 | QUIC/UDP | TLS, auth, optional `obfs=salamander`; `mport` uses its first port |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic auth, `remoteDNS`; HTTP/3 only, no WARP/HTTP2 |
+| Direct proxy outbounds | TCP | SOCKS5/5h, SOCKS4/4a, HTTP and HTTPS proxies as the endpoint; user/password auth |
+| Upstream proxy chain | TCP | `-proxy`/`-proxy-file`: chain SOCKS5/4/HTTP/HTTPS before the endpoint |
 
 Not implemented yet: REALITY, XHTTP, XDRIVE, gRPC, mKCP, TUIC, WireGuard, UDP and
 MASQUE over HTTP/2 or WARP. Those need Xray-specific
@@ -76,6 +78,66 @@ For MASQUE, use a target address that is reachable from the **server** side of
 the tunnel. A target on `127.0.0.1` is local to the client machine and will not
 appear in the tunnel; use a public address or the server's LAN address.
 
+### Direct SOCKS5/SOCKS4/HTTP/HTTPS proxies
+
+These links make the endpoint itself a plain TCP proxy, with no VLESS/Trojan
+handshake:
+
+```bash
+./hellcat-raw -url 'socks5://user:pass@proxy.example.com:1080' \
+  -clients 100 -duration 30s -target https://example.com/
+./hellcat-raw -url 'socks5h://proxy.example.com:1080' ...
+./hellcat-raw -url 'socks4a://proxy.example.com:1080' ...
+./hellcat-raw -url 'http://user:pass@proxy.example.com:8080' ...
+./hellcat-raw -url 'https://user:pass@proxy.example.com:443' ...
+```
+
+A list can mix them; workers rotate through endpoints:
+
+```bash
+cat > proxies.txt <<'L'
+socks5://127.0.0.1:1080
+socks4a://127.0.0.1:1081
+http://u:p@127.0.0.1:8080
+https://u:p@127.0.0.1:8443
+L
+./hellcat-raw -list proxies.txt -clients 100 -duration 30s
+```
+
+### Chaining through SOCKS5/4/HTTP/HTTPS proxies
+
+`-proxy` is repeatable. The flags form a chain in the given order: your IP is
+seen by the first proxy only, the next proxy connects to the next hop, and the
+last hop connects to the hellcat-raw endpoint.
+
+```bash
+# VLESS through one SOCKS5 proxy
+./hellcat-raw -url 'vless://UUID@node.example.com:443?security=tls&sni=node.example.com#node' \
+  -proxy 'socks5://user:pass@proxy.example.com:1080' \
+  -clients 100 -duration 30s
+
+# VLESS through SOCKS5 -> HTTP -> HTTPS chain
+./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
+  -proxy 'socks5://user:pass@proxy1.example.com:1080' \
+  -proxy 'http://user:pass@proxy2.example.com:8080' \
+  -proxy 'https://proxy3.example.com:443' \
+  -clients 100 -duration 30s
+
+# Read the chain from a file (one URL per line; comments and blank lines ignored)
+./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
+  -proxy-file chain.txt -clients 100 -duration 30s
+```
+
+Proxy schemes: `socks5://`, `socks5h://`, `socks://` (SOCKS5), `socks4://`,
+`socks4a://`, `http://`, `https://`. Credentials use `user:pass@`. HTTPS
+proxies use TLS and the global `-insecure` setting.
+
+`-proxy` only works for TCP-based protocols/transports (VLESS, VMess, Trojan,
+Shadowsocks, direct proxies). Hysteria2 and MASQUE use UDP/QUIC and are rejected
+with `-proxy`. A chain is not anonymity against the first proxy: it still sees
+your IP. Use proxies you own or are authorized to use, and do not use this to
+bypass access controls you are not allowed to test.
+
 ### Multiple links
 
 ```bash
@@ -108,6 +170,14 @@ appear in the tunnel; use a public address or the server's LAN address.
   -username USER -password PASS -sni example.com -clients 100 -duration 30s
 ```
 
+For an endpoint reached through an upstream proxy:
+
+```bash
+./hellcat-raw -proto vless -server node.example.com -port 443 -uuid UUID \
+  -proxy 'socks5://user:pass@proxy.example.com:1080' \
+  -clients 100 -duration 30s
+```
+
 For VLESS/VMess a matching UUID is required. For Trojan/Shadowsocks a matching
 password is required. Random credentials do not produce a valid handshake and
 are not generated.
@@ -116,8 +186,10 @@ are not generated.
 
 | Flag | Default | Description |
 |---|---|---|
-| `-url` | — | One proxy share link. |
+| `-url` | — | One proxy link, including direct `socks5://`, `socks4://`, `http://` or `https://` proxies. |
 | `-list` | — | File with links (`-` = stdin). |
+| `-proxy` | — | Upstream TCP proxy URL; repeatable, chained in order. |
+| `-proxy-file` | — | File with upstream proxy URLs; one per line (`-` = stdin). |
 | `-proto` | `vless` | Legacy mode: `vless`, `vmess`, `trojan`, `ss`, `hysteria2`, `masque`. |
 | `-server` | `127.0.0.1` | Legacy mode server. |
 | `-port` | `443` | Legacy mode server port. |
@@ -142,8 +214,9 @@ are not generated.
 ## How it works
 
 1. A link or legacy flag set is parsed into a small `Endpoint`.
-2. A transport connection is opened to the proxy server: plain TCP, TLS, WS/WSS or HTTPUpgrade. WebSocket and HTTPUpgrade use the
-   exact configured path (no random suffix).
+2. A transport connection is opened to the proxy server: plain TCP, TLS, WS/WSS
+   or HTTPUpgrade, optionally through the `-proxy` chain. WebSocket and
+   HTTPUpgrade use the exact configured path (no random suffix).
 3. The protocol handshake is written for the requested target. VLESS/Trojan use
    the raw protocol framing; VMess uses the AEAD client from
    [`metacubex`-compatible yuhaiin VMess](https://github.com/Asutorufa/yuhaiin)
@@ -154,7 +227,9 @@ are not generated.
 5. Hysteria2 is handled by the independent Hysteria client core; MASQUE is
    handled by `quic-go`, `connect-ip-go` and a WireGuard netstack. MASQUE shares
    one CONNECT-IP tunnel per link, like a normal outbound.
-6. Workers share a global rate limiter (when `-rate > 0`) and print success,
+6. Direct `socks5://`, `socks4://`, `http://` and `https://` endpoints skip the
+   VLESS/Trojan handshake and simply tunnel the target through that proxy.
+7. Workers share a global rate limiter (when `-rate > 0`) and print success,
    failure, byte and request-rate statistics.
 
 This is a real client stream, not a packet-spoofing or SYN/ACK flood tool.

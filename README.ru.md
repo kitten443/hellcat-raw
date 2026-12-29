@@ -17,6 +17,8 @@
 | Shadowsocks | TCP | AEAD и Shadowsocks 2022; SIP003-плагины не поддерживаются |
 | Hysteria2 | QUIC/UDP | TLS, auth, опционально `obfs=salamander`; из `mport` берётся первый порт |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic, `remoteDNS`; только HTTP/3, без WARP/HTTP2 |
+| Прямые прокси | TCP | SOCKS5/5h, SOCKS4/4a, HTTP и HTTPS как endpoint; логин/пароль |
+| Цепочка прокси | TCP | `-proxy`/`-proxy-file`: SOCKS5/4/HTTP/HTTPS перед endpoint |
 
 Пока не реализованы: REALITY, XHTTP, XDRIVE, gRPC, mKCP, TUIC, WireGuard, UDP и
 MASQUE поверх HTTP/2 или WARP. Для них нужен
@@ -76,6 +78,65 @@ go build -o hellcat-raw .
 `127.0.0.1` локален для клиента и в туннель не попадёт; используйте публичный
 или LAN-адрес сервера.
 
+### Прямые SOCKS5/SOCKS4/HTTP/HTTPS-прокси
+
+Такие ссылки делают endpoint обычным TCP-прокси, без VLESS/Trojan-хендшейка:
+
+```bash
+./hellcat-raw -url 'socks5://user:pass@proxy.example.com:1080' \
+  -clients 100 -duration 30s -target https://example.com/
+./hellcat-raw -url 'socks5h://proxy.example.com:1080' ...
+./hellcat-raw -url 'socks4a://proxy.example.com:1080' ...
+./hellcat-raw -url 'http://user:pass@proxy.example.com:8080' ...
+./hellcat-raw -url 'https://user:pass@proxy.example.com:443' ...
+```
+
+Список может смешивать типы; воркеры распределяются по endpoint'ам:
+
+```bash
+cat > proxies.txt <<'L'
+socks5://127.0.0.1:1080
+socks4a://127.0.0.1:1081
+http://u:p@127.0.0.1:8080
+https://u:p@127.0.0.1:8443
+L
+./hellcat-raw -list proxies.txt -clients 100 -duration 30s
+```
+
+### Цепочка через SOCKS5/4/HTTP/HTTPS
+
+`-proxy` можно повторять. Флаги образуют цепочку в указанном порядке: ваш IP
+видит только первый прокси, следующий прокси соединяется со следующим хопом,
+последний — с endpoint'ом hellcat-raw.
+
+```bash
+# VLESS через один SOCKS5
+./hellcat-raw -url 'vless://UUID@node.example.com:443?security=tls&sni=node.example.com#node' \
+  -proxy 'socks5://user:pass@proxy.example.com:1080' \
+  -clients 100 -duration 30s
+
+# VLESS через SOCKS5 -> HTTP -> HTTPS
+./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
+  -proxy 'socks5://user:pass@proxy1.example.com:1080' \
+  -proxy 'http://user:pass@proxy2.example.com:8080' \
+  -proxy 'https://proxy3.example.com:443' \
+  -clients 100 -duration 30s
+
+# Цепочка из файла (по одному URL на строку; комментарии и пустые строки игнорируются)
+./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
+  -proxy-file chain.txt -clients 100 -duration 30s
+```
+
+Схемы: `socks5://`, `socks5h://`, `socks://` (SOCKS5), `socks4://`, `socks4a://`,
+`http://`, `https://`. Логин/пароль — через `user:pass@`. HTTPS-прокси
+использует TLS и глобальный `-insecure`.
+
+`-proxy` работает только для TCP-протоколов/транспортов (VLESS, VMess, Trojan,
+Shadowsocks, прямые прокси). Hysteria2 и MASQUE используют UDP/QUIC и с
+`-proxy` отклоняются. Цепочка не является анонимностью от первого прокси: он
+всё равно видит ваш IP. Используйте свои или разрешённые прокси и не обходите
+защиту, которую вам не разрешено тестировать.
+
 ### Несколько ссылок
 
 ```bash
@@ -108,6 +169,14 @@ go build -o hellcat-raw .
   -username USER -password PASS -sni example.com -clients 100 -duration 30s
 ```
 
+Через upstream-прокси:
+
+```bash
+./hellcat-raw -proto vless -server node.example.com -port 443 -uuid UUID \
+  -proxy 'socks5://user:pass@proxy.example.com:1080' \
+  -clients 100 -duration 30s
+```
+
 Для VLESS/VMess нужен UUID, совпадающий с сервером. Для Trojan/Shadowsocks —
 пароль. Случайные учётные данные не дадут валидного хендшейка и не
 генерируются.
@@ -116,8 +185,10 @@ go build -o hellcat-raw .
 
 | Флаг | По умолчанию | Описание |
 |---|---|---|
-| `-url` | — | Одна ссылка. |
+| `-url` | — | Одна ссылка, включая прямые `socks5://`, `socks4://`, `http://`, `https://` прокси. |
 | `-list` | — | Файл со ссылками (`-` = stdin). |
+| `-proxy` | — | Upstream TCP-прокси; можно повторять, образует цепочку. |
+| `-proxy-file` | — | Файл с upstream-прокси (по одному URL на строку; `-` = stdin). |
 | `-proto` | `vless` | Legacy-режим: `vless`, `vmess`, `trojan`, `ss`, `hysteria2`, `masque`. |
 | `-server` | `127.0.0.1` | Сервер в legacy-режиме. |
 | `-port` | `443` | Порт в legacy-режиме. |
@@ -142,8 +213,9 @@ go build -o hellcat-raw .
 ## Как это работает
 
 1. Ссылка или набор legacy-флагов разбирается в небольшой `Endpoint`.
-2. Открывается транспортное соединение с прокси: TCP, TLS, WS/WSS или HTTPUpgrade.
-   WebSocket/HTTPUpgrade используют точный `-wspath`/`path` без случайного суффикса.
+2. Открывается транспортное соединение с прокси: TCP, TLS, WS/WSS или
+   HTTPUpgrade, опционально через цепочку `-proxy`. WebSocket/HTTPUpgrade
+   используют точный `-wspath`/`path` без случайного суффикса.
 3. Пишется хендшейк протокола для выбранной цели. VLESS/Trojan используют
    собственный протокольный фрейминг; VMess — AEAD-клиент
    [yuhaiin](https://github.com/Asutorufa/yuhaiin), Shadowsocks —
@@ -153,7 +225,9 @@ go build -o hellcat-raw .
 5. Hysteria2 обслуживается независимым Hysteria-клиентом; MASQUE —
    `quic-go`, `connect-ip-go` и WireGuard netstack. Один CONNECT-IP-туннель
    используется на одну ссылку, как обычный outbound.
-6. Воркеры используют общий rate-лимитер (если `-rate > 0`) и печатают
+6. Прямые `socks5://`, `socks4://`, `http://` и `https://` endpoint'ы не делают
+   VLESS/Trojan-хендшейк, а просто туннелируют цель через этот прокси.
+7. Воркеры используют общий rate-лимитер (если `-rate > 0`) и печатают
    статистику успехов, ошибок, байт и RPS.
 
 Это реальный клиентский поток, а не подделка пакетов и не SYN/ACK-flood.

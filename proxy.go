@@ -31,6 +31,15 @@ type endpointProxy struct {
 }
 
 func newProxy(ctx context.Context, ep *Endpoint) (Proxy, error) {
+	if ep.Proxy != nil {
+		chain := make([]ProxySpec, 0, len(ep.Upstreams)+1)
+		chain = append(chain, ep.Upstreams...)
+		chain = append(chain, *ep.Proxy)
+		return &directProxy{chain: chain}, nil
+	}
+	if len(ep.Upstreams) > 0 && (ep.Proto == "hysteria2" || ep.Proto == "masque") {
+		return nil, fmt.Errorf("%s uses UDP/QUIC and cannot be chained through TCP proxy -proxy", ep.Proto)
+	}
 	p := &endpointProxy{ep: ep}
 	switch ep.Proto {
 	case "vless":
