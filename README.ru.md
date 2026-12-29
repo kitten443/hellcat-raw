@@ -11,19 +11,18 @@
 
 | Протокол | Транспорты | Примечания |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | Пока без REALITY, Vision flow и VLESS Encryption |
-| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | AEAD, `alterId` опционально, шифры `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none` |
-| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | SHA-224 пароль + команда + адрес/порт + CRLF |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | REALITY raw/gRPC; `flow=xtls-rprx-vision`; пока без VLESS Encryption |
+| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | AEAD, `alterId` опционально, шифры `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC |
+| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | SHA-224 пароль + команда + адрес/порт + CRLF; REALITY raw/gRPC |
 | Shadowsocks | TCP | AEAD и Shadowsocks 2022; SIP003-плагины не поддерживаются |
 | Hysteria2 | QUIC/UDP | TLS, auth, опционально `obfs=salamander`; из `mport` берётся первый порт |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic, `remoteDNS`; только HTTP/3, без WARP/HTTP2 |
 | Прямые прокси | TCP | SOCKS5/5h, SOCKS4/4a, HTTP и HTTPS как endpoint; логин/пароль |
 | Цепочка прокси | TCP | `-proxy`/`-proxy-file`: SOCKS5/4/HTTP/HTTPS перед endpoint |
 
-Пока не реализованы: REALITY, XHTTP, XDRIVE, mKCP, TUIC, WireGuard, UDP и
-MASQUE поверх HTTP/2 или WARP. Для них нужен
-Xray-специфичный транспорт или дополнительный networking-стек — это следующие
-этапы проекта.
+Пока не реализованы: XHTTP, XDRIVE, mKCP, TUIC, WireGuard, UDP и MASQUE
+поверх HTTP/2 или WARP. Для них нужен Xray-специфичный транспорт или
+дополнительный networking-стек — это следующие этапы проекта.
 
 Режимы `syn` / `ack` / `flood` из старого Hellcat-v2 сознательно не перенесены:
 это был невалидный трафик. Здесь только валидные хендшейки. «Жёсткость»
@@ -83,6 +82,29 @@ go build -o hellcat-raw .
 Для MASQUE цель должна быть доступна со стороны **сервера** туннеля. Адрес
 `127.0.0.1` локален для клиента и в туннель не попадёт; используйте публичный
 или LAN-адрес сервера.
+
+### REALITY
+
+REALITY поддерживается для VLESS/VMess/Trojan поверх raw TCP и gRPC:
+
+```bash
+./hellcat-raw -url 'vless://UUID@example.com:443?security=reality&pbk=PUBLIC_KEY&sid=SHORT_ID&fp=chrome&sni=example.com&flow=xtls-rprx-vision&type=tcp#reality' \
+  -clients 100 -duration 30s -target https://example.com/
+
+# REALITY + gRPC
+./hellcat-raw -url 'vless://UUID@example.com:443?security=reality&pbk=PUBLIC_KEY&sid=&fp=chrome&sni=example.com&type=grpc&serviceName=mygrpc#reality-grpc' \
+  -clients 100 -duration 30s
+```
+
+Поля: `pbk` (публичный ключ сервера), `sid` (hex short id, до 8 байт), `fp`
+(uTLS fingerprint: `chrome`, `firefox`, `safari`, `ios`, `android`, `edge`,
+`random` и т.д.), `sni`, опционально `spx` и `flow=xtls-rprx-vision`. REALITY
+разрешён только с `tcp` и `grpc`, как в Xray.
+
+Ограничения: `pqv`/ML-DSA-65 не реализован; при ошибке авторизации клиент
+возвращает ошибку и не эмулирует `spx` spider/fallback. `flow=xtls-rprx-vision`
+работает для проверенных HTTP/HTTPS-целей (padding сервера декодируется), но
+клиентская оптимизация padding/splice не реализована.
 
 ### Прямые SOCKS5/SOCKS4/HTTP/HTTPS-прокси
 
@@ -223,8 +245,8 @@ Shadowsocks, прямые прокси). Hysteria2 и MASQUE использую�
 ## Как это работает
 
 1. Ссылка или набор legacy-флагов разбирается в небольшой `Endpoint`.
-2. Открывается транспортное соединение с прокси: TCP, TLS, WS/WSS,
-   HTTPUpgrade или gRPC, опционально через цепочку `-proxy`.
+2. Открывается транспортное соединение с прокси: TCP, TLS, REALITY/uTLS,
+   WS/WSS, HTTPUpgrade или gRPC, опционально через цепочку `-proxy`.
    WebSocket/HTTPUpgrade используют точный `-wspath`/`path` без случайного
    суффикса. gRPC открывает HTTP/2-поток `/serviceName/Tun` (TLS/h2 или h2c).
 3. Пишется хендшейк протокола для выбранной цели. VLESS/Trojan используют
@@ -251,9 +273,12 @@ go test ./...
 
 Unit-тесты покрывают разбор ссылок, UUID и байты VLESS/Trojan-хендшейков.
 Интеграционные проверки вручную: локальные Xray 26.12.22 VLESS/Trojan/VMess/
-Shadowsocks/Hysteria2/MASQUE-серверы, TCP/WebSocket/HTTPUpgrade/gRPC/TLS/QUIC/HTTP3
-и HTTPS-цель.
+Shadowsocks/Hysteria2/MASQUE-серверы, TCP/WebSocket/HTTPUpgrade/gRPC/TLS/REALITY/QUIC/HTTP3
+и HTTPS-цель. REALITY проверен для VLESS, Trojan и VMess (raw и gRPC), short ID,
+`flow=xtls-rprx-vision` и через цепочку прокси.
 
 ## Лицензия
 
-MIT. См. [LICENSE](LICENSE).
+Код проекта — MIT (см. [LICENSE](LICENSE)). `reality.go`, `vision.go` и `grpc.go` реализуют
+REALITY/Vision и лицензированы по MPL-2.0 (по мотивам Xray-core); см.
+[LICENSE-MPL-2.0](LICENSE-MPL-2.0).

@@ -1,3 +1,9 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// gRPC transport wire format follows Xray-core (MPL-2.0).
+
 package main
 
 import (
@@ -82,6 +88,9 @@ func newGRPCTransport(ep *Endpoint) (*grpcTransport, error) {
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(dctx context.Context, _ string) (net.Conn, error) {
+			if ep.Reality != nil {
+				return dialREALITY(dctx, ep, []string{"h2"})
+			}
 			conn, err := dialServerTCP(dctx, ep)
 			if err != nil {
 				return nil, err

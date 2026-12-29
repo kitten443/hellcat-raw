@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
+	"net"
 	"strings"
 	"testing"
 )
@@ -56,7 +58,7 @@ func TestParseUUID(t *testing.T) {
 
 func TestBuildVLESSRequest(t *testing.T) {
 	uuid, _ := parseUUID(testUUID)
-	request, err := buildVLESSRequest(uuid, "1.2.3.4", 443)
+	request, err := buildVLESSRequest(uuid, "1.2.3.4", 443, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +107,62 @@ func TestParseVLESSGRPCLink(t *testing.T) {
 	if ep.ServiceName != "GunService" {
 		t.Fatalf("unexpected default service name: %q", ep.ServiceName)
 	}
+}
+
+func TestParseVLESSRealityLink(t *testing.T) {
+	ep, err := parseLink("vless://" + testUUID + "@example.com:443?security=reality&pbk=MOmu7g6uQcV0QrxWw39EwgJTICokeOCxh4Ya9t-sCGg&sid=abcd&fp=chrome&sni=example.com&flow=xtls-rprx-vision&type=tcp#r")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Reality == nil || len(ep.Reality.PublicKey) != 32 || string(ep.Reality.ShortID) != "\xab\xcd" || ep.Reality.Fingerprint != "chrome" || ep.Flow != "xtls-rprx-vision" || ep.TLS {
+		t.Fatalf("unexpected endpoint: %+v reality=%+v", ep, ep.Reality)
+	}
+	if _, err := parseLink("vless://" + testUUID + "@example.com:443?security=reality&pbk=MOmu7g6uQcV0QrxWw39EwgJTICokeOCxh4Ya9t-sCGg&type=ws"); err == nil {
+		t.Fatal("expected REALITY+ws to be rejected")
+	}
+}
+
+func TestBuildVLESSVisionAddons(t *testing.T) {
+	uuid, _ := parseUUID(testUUID)
+	request, err := buildVLESSRequest(uuid, "1.2.3.4", 443, "xtls-rprx-vision")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if request[17] != 18 || request[18] != 0x0a || request[19] != 16 || string(request[20:36]) != "xtls-rprx-vision" {
+		t.Fatalf("unexpected addons: %x", request[17:36])
+	}
+}
+
+func TestVisionConnUnpadding(t *testing.T) {
+	uuid, _ := parseUUID(testUUID)
+	// One padded block with UUID + command 1 (end) + content "ok" + padding 3,
+	// followed by raw data.
+	padded := append([]byte{}, uuid[:]...)
+	padded = append(padded, 1, 0, 2, 0, 3, 'o', 'k', 0, 0, 0, 'r', 'a', 'w')
+	conn := newVisionConn(&bytesConn{data: padded}, uuid)
+	out := make([]byte, 7)
+	n, err := conn.Read(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out[:n]) != "okraw" {
+		t.Fatalf("got %q", out[:n])
+	}
+}
+
+// bytesConn is a minimal net.Conn reader used by the vision unit test.
+type bytesConn struct {
+	data []byte
+	net.Conn
+}
+
+func (c *bytesConn) Read(p []byte) (int, error) {
+	if len(c.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, c.data)
+	c.data = c.data[n:]
+	return n, nil
 }
 
 func TestParseHysteria2Link(t *testing.T) {

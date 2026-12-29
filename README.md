@@ -11,19 +11,18 @@ Use it only on infrastructure you own or are explicitly allowed to test.
 
 | Protocol | Transports | Notes |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | No REALITY, Vision flow or VLESS Encryption yet |
-| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none` |
-| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | SHA-224 password hash + command + address/port + CRLF |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | REALITY raw/gRPC; `flow=xtls-rprx-vision`; no VLESS Encryption yet |
+| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC |
+| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | SHA-224 password hash + command + address/port + CRLF; REALITY raw/gRPC |
 | Shadowsocks | TCP | AEAD and Shadowsocks 2022 ciphers; SIP003 plugins are not supported |
 | Hysteria2 | QUIC/UDP | TLS, auth, optional `obfs=salamander`; `mport` uses its first port |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic auth, `remoteDNS`; HTTP/3 only, no WARP/HTTP2 |
 | Direct proxy outbounds | TCP | SOCKS5/5h, SOCKS4/4a, HTTP and HTTPS proxies as the endpoint; user/password auth |
 | Upstream proxy chain | TCP | `-proxy`/`-proxy-file`: chain SOCKS5/4/HTTP/HTTPS before the endpoint |
 
-Not implemented yet: REALITY, XHTTP, XDRIVE, mKCP, TUIC, WireGuard, UDP and
-MASQUE over HTTP/2 or WARP. Those need Xray-specific
-transports or more networking stack work; they are the next stages of this
-project.
+Not implemented yet: XHTTP, XDRIVE, mKCP, TUIC, WireGuard, UDP and MASQUE
+over HTTP/2 or WARP. Those need Xray-specific transports or more networking
+stack work; they are the next stages of this project.
 
 The `syn` / `ack` / `flood` modes from the old Hellcat-v2 sketch are intentionally
 not reproduced: they were invalid protocol traffic. This tool only sends valid
@@ -83,6 +82,30 @@ go build -o hellcat-raw .
 For MASQUE, use a target address that is reachable from the **server** side of
 the tunnel. A target on `127.0.0.1` is local to the client machine and will not
 appear in the tunnel; use a public address or the server's LAN address.
+
+### REALITY
+
+REALITY is supported for VLESS/VMess/Trojan over raw TCP and gRPC:
+
+```bash
+./hellcat-raw -url 'vless://UUID@example.com:443?security=reality&pbk=PUBLIC_KEY&sid=SHORT_ID&fp=chrome&sni=example.com&flow=xtls-rprx-vision&type=tcp#reality' \
+  -clients 100 -duration 30s -target https://example.com/
+
+# REALITY + gRPC
+./hellcat-raw -url 'vless://UUID@example.com:443?security=reality&pbk=PUBLIC_KEY&sid=&fp=chrome&sni=example.com&type=grpc&serviceName=mygrpc#reality-grpc' \
+  -clients 100 -duration 30s
+```
+
+Fields: `pbk` (server public key), `sid` (hex short id, up to 8 bytes), `fp`
+(uTLS fingerprint: `chrome`, `firefox`, `safari`, `ios`, `android`, `edge`,
+`random`, etc.), `sni`, optional `spx` and `flow=xtls-rprx-vision`. REALITY is
+allowed only with `tcp` and `grpc`, matching Xray.
+
+Limitations: `pqv`/ML-DSA-65 verification is not implemented; on auth failure the
+client returns an error and does not simulate the `spx` spider/fallback crawler.
+`flow=xtls-rprx-vision` works for tested HTTP/HTTPS targets (padded server
+downlink is decoded), but client-side Vision padding/splice optimization is not
+implemented.
 
 ### Direct SOCKS5/SOCKS4/HTTP/HTTPS proxies
 
@@ -224,10 +247,10 @@ are not generated.
 ## How it works
 
 1. A link or legacy flag set is parsed into a small `Endpoint`.
-2. A transport connection is opened to the proxy server: plain TCP, TLS, WS/WSS,
-   HTTPUpgrade or gRPC, optionally through the `-proxy` chain. WebSocket and
-   HTTPUpgrade use the exact configured path (no random suffix). gRPC opens a
-   `/serviceName/Tun` HTTP/2 stream (TLS/h2 or h2c).
+2. A transport connection is opened to the proxy server: plain TCP, TLS,
+   REALITY/uTLS, WS/WSS, HTTPUpgrade or gRPC, optionally through the `-proxy`
+   chain. WebSocket and HTTPUpgrade use the exact configured path (no random
+   suffix). gRPC opens a `/serviceName/Tun` HTTP/2 stream (TLS/h2 or h2c).
 3. The protocol handshake is written for the requested target. VLESS/Trojan use
    the raw protocol framing; VMess uses the AEAD client from
    [`metacubex`-compatible yuhaiin VMess](https://github.com/Asutorufa/yuhaiin)
@@ -254,9 +277,13 @@ go test ./...
 Unit tests cover link parsing, UUID parsing and VLESS/Trojan handshake bytes.
 The repository does not start an Xray server in tests; integration checks were
 run manually against local Xray 26.12.22 VLESS/Trojan/VMess/Shadowsocks/
-Hysteria2/MASQUE servers for TCP, WebSocket, HTTPUpgrade, gRPC, TLS, QUIC and
-HTTP/3, including an HTTPS target.
+Hysteria2/MASQUE servers for TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY,
+QUIC and HTTP/3, including an HTTPS target. REALITY was checked for VLESS,
+Trojan and VMess (raw and gRPC), short IDs, `flow=xtls-rprx-vision` and through
+the proxy chain.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Project code is MIT (see [LICENSE](LICENSE)). `reality.go`, `vision.go` and `grpc.go` implement
+REALITY/Vision wire behavior and are licensed under MPL-2.0, following Xray-core;
+see [LICENSE-MPL-2.0](LICENSE-MPL-2.0).

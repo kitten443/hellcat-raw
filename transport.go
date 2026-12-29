@@ -46,6 +46,9 @@ func dialUpstream(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 		}
 		return ep.grpc.open()
 	}
+	if ep.Reality != nil {
+		return dialREALITY(ctx, ep, nil)
+	}
 	if ep.Mode == "ws" {
 		return dialWebSocket(ctx, ep)
 	}

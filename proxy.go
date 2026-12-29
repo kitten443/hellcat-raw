@@ -161,7 +161,7 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 	var request []byte
 	switch p.ep.Proto {
 	case "vless":
-		request, err = buildVLESSRequest(p.uuid, host, uint16(port))
+		request, err = buildVLESSRequest(p.uuid, host, uint16(port), p.ep.Flow)
 	case "trojan":
 		request, err = buildTrojanRequest(p.ep.Password, host, uint16(port))
 	default:
@@ -176,7 +176,11 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 		return nil, fmt.Errorf("%s handshake: %w", p.ep.Proto, err)
 	}
 	if p.ep.Proto == "vless" {
-		return newVLESSConn(upstream), nil
+		conn := newVLESSConn(upstream)
+		if p.ep.Flow == "xtls-rprx-vision" {
+			return newVisionConn(conn, p.uuid), nil
+		}
+		return conn, nil
 	}
 	return upstream, nil
 }

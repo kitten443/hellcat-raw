@@ -25,15 +25,24 @@ func parseUUID(raw string) ([16]byte, error) {
 	return out, nil
 }
 
-func buildVLESSRequest(uuid [16]byte, targetHost string, targetPort uint16) ([]byte, error) {
+func buildVLESSRequest(uuid [16]byte, targetHost string, targetPort uint16, flow string) ([]byte, error) {
 	if targetPort == 0 {
 		return nil, fmt.Errorf("missing target port")
 	}
-	packet := make([]byte, 0, 64)
+	packet := make([]byte, 0, 96)
 	packet = append(packet, 0x00)       // version
 	packet = append(packet, uuid[:]...) // user ID
-	packet = append(packet, 0x00)       // addons length
-	packet = append(packet, 0x01)       // command: TCP
+	if flow == "" {
+		packet = append(packet, 0x00) // addons length
+	} else {
+		// Addons is the protobuf message { string flow = 1; }.
+		if len(flow) > 255 {
+			return nil, fmt.Errorf("vless flow is too long")
+		}
+		packet = append(packet, byte(2+len(flow)), 0x0a, byte(len(flow)))
+		packet = append(packet, flow...)
+	}
+	packet = append(packet, 0x01) // command: TCP
 	port := make([]byte, 2)
 	binary.BigEndian.PutUint16(port, targetPort)
 	packet = append(packet, port...)

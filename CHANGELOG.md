@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.5.0] — 2026-12-29
+
+- REALITY client for VLESS/VMess/Trojan over raw TCP and gRPC, with uTLS
+  fingerprints, `pbk`/`sid`/`spx` links, server-certificate HMAC verification and
+  `-proxy` chain support.
+- `flow=xtls-rprx-vision` compatibility for VLESS (padded Vision downlink
+  decoding; tested with HTTP and HTTPS targets).
+- Tests for REALITY parsing, VLESS Vision addons and Vision unpadding.
+
 ## [0.4.0] — 2026-12-29
 
 - gRPC transport for VLESS/VMess/Trojan (`type=grpc`, `serviceName`,

@@ -41,6 +41,7 @@ type Endpoint struct {
 	Proxy        *ProxySpec  // direct SOCKS/HTTP outbound (no VLESS/Trojan/etc.)
 	Upstreams    []ProxySpec // optional TCP proxy chain to reach this endpoint
 	ServiceName  string      // gRPC service name
+	Reality      *RealityConfig
 	grpc         *grpcTransport
 }
 
@@ -114,17 +115,34 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		security = "none"
 	}
 	var useTLS bool
+	var reality *RealityConfig
 	switch security {
 	case "none":
 	case "tls":
 		useTLS = true
 	case "reality":
-		return nil, fmt.Errorf("vless: REALITY is not implemented yet")
+		realityCfg, err := parseRealityConfig(q)
+		if err != nil {
+			return nil, fmt.Errorf("vless: %w", err)
+		}
+		if mode != "tcp" && mode != "grpc" {
+			return nil, fmt.Errorf("vless: REALITY supports only tcp and grpc transports")
+		}
+		reality = realityCfg
 	default:
 		return nil, fmt.Errorf("vless: unsupported security %q", security)
 	}
-	if flow := strings.TrimSpace(q.Get("flow")); flow != "" {
-		return nil, fmt.Errorf("vless: flow %q is not implemented yet", flow)
+	flow := strings.TrimSpace(q.Get("flow"))
+	if flow != "" {
+		if flow != "xtls-rprx-vision" {
+			return nil, fmt.Errorf("vless: flow %q is not implemented yet", flow)
+		}
+		if mode != "tcp" {
+			return nil, fmt.Errorf("vless: flow %q requires the tcp transport", flow)
+		}
+		if !useTLS && reality == nil {
+			return nil, fmt.Errorf("vless: flow %q requires TLS or REALITY", flow)
+		}
 	}
 	if enc := strings.TrimSpace(q.Get("encryption")); enc != "" && !strings.EqualFold(enc, "none") {
 		return nil, fmt.Errorf("vless: VLESS Encryption is not implemented yet")
@@ -157,9 +175,10 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		WSPath:      path,
 		WSHost:      queryValue(q, "host"),
 		UUID:        uuid,
-		Flow:        q.Get("flow"),
+		Flow:        flow,
 		ServiceName: serviceName,
 		Authority:   authority,
+		Reality:     reality,
 	}, nil
 }
 
@@ -202,12 +221,20 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 		security = "tls"
 	}
 	var useTLS bool
+	var reality *RealityConfig
 	switch security {
 	case "none":
 	case "tls":
 		useTLS = true
 	case "reality":
-		return nil, fmt.Errorf("trojan: REALITY is not implemented yet")
+		realityCfg, err := parseRealityConfig(q)
+		if err != nil {
+			return nil, fmt.Errorf("trojan: %w", err)
+		}
+		if mode != "tcp" && mode != "grpc" {
+			return nil, fmt.Errorf("trojan: REALITY supports only tcp and grpc transports")
+		}
+		reality = realityCfg
 	default:
 		return nil, fmt.Errorf("trojan: unsupported security %q", security)
 	}
@@ -244,6 +271,7 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 		Password:    password,
 		ServiceName: serviceName,
 		Authority:   authority,
+		Reality:     reality,
 	}, nil
 }
 
@@ -260,6 +288,10 @@ type vmessJSON struct {
 	TLS  string  `json:"tls"`
 	Sni  string  `json:"sni"`
 	Ps   string  `json:"ps"`
+	PBK  string  `json:"pbk"`
+	SID  string  `json:"sid"`
+	FP   string  `json:"fp"`
+	SPX  string  `json:"spx"`
 }
 
 type jsonInt int
@@ -315,7 +347,29 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
 		return nil, fmt.Errorf("vmess: transport %q is not implemented yet", mode)
 	}
-	useTLS := strings.EqualFold(strings.TrimSpace(v.TLS), "tls")
+	var useTLS bool
+	var reality *RealityConfig
+	switch strings.ToLower(strings.TrimSpace(v.TLS)) {
+	case "", "none":
+	case "tls":
+		useTLS = true
+	case "reality":
+		rq := url.Values{}
+		rq.Set("pbk", v.PBK)
+		rq.Set("sid", v.SID)
+		rq.Set("fp", v.FP)
+		rq.Set("spx", v.SPX)
+		realityCfg, err := parseRealityConfig(rq)
+		if err != nil {
+			return nil, fmt.Errorf("vmess: %w", err)
+		}
+		if mode != "tcp" && mode != "grpc" {
+			return nil, fmt.Errorf("vmess: REALITY supports only tcp and grpc transports")
+		}
+		reality = realityCfg
+	default:
+		return nil, fmt.Errorf("vmess: unsupported TLS mode %q", v.TLS)
+	}
 	sni := strings.TrimSpace(v.Sni)
 	if sni == "" {
 		sni = strings.TrimSpace(v.Add)
@@ -352,6 +406,7 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 		AlterID:     int(v.Aid),
 		ServiceName: serviceName,
 		Authority:   authority,
+		Reality:     reality,
 	}, nil
 }
 
@@ -384,9 +439,21 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 		return nil, fmt.Errorf("vmess: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
-	useTLS := security == "tls"
-	if security == "reality" {
-		return nil, fmt.Errorf("vmess: REALITY is not implemented yet")
+	var useTLS bool
+	var reality *RealityConfig
+	if security == "tls" {
+		useTLS = true
+	} else if security == "reality" {
+		realityCfg, err := parseRealityConfig(q)
+		if err != nil {
+			return nil, fmt.Errorf("vmess: %w", err)
+		}
+		if mode != "tcp" && mode != "grpc" {
+			return nil, fmt.Errorf("vmess: REALITY supports only tcp and grpc transports")
+		}
+		reality = realityCfg
+	} else if security != "" && security != "none" {
+		return nil, fmt.Errorf("vmess: unsupported security %q", security)
 	}
 	sni := queryValue(q, "sni")
 	if sni == "" {
@@ -427,6 +494,7 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 		AlterID:     aid,
 		ServiceName: serviceName,
 		Authority:   authority,
+		Reality:     reality,
 	}, nil
 }
 
