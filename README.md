@@ -11,17 +11,17 @@ Use it only on infrastructure you own or are explicitly allowed to test.
 
 | Protocol | Transports | Notes |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | REALITY raw/gRPC; `flow=xtls-rprx-vision`; no VLESS Encryption yet |
-| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC |
-| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY | SHA-224 password hash + command + address/port + CRLF; REALITY raw/gRPC |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; `flow=xtls-rprx-vision`; no VLESS Encryption yet |
+| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC/XHTTP |
+| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | SHA-224 password hash + command + address/port + CRLF; REALITY raw/gRPC/XHTTP |
 | Shadowsocks | TCP | AEAD and Shadowsocks 2022 ciphers; SIP003 plugins are not supported |
 | Hysteria2 | QUIC/UDP | TLS, auth, optional `obfs=salamander`; `mport` uses its first port |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic auth, `remoteDNS`; HTTP/3 only, no WARP/HTTP2 |
 | Direct proxy outbounds | TCP | SOCKS5/5h, SOCKS4/4a, HTTP and HTTPS proxies as the endpoint; user/password auth |
 | Upstream proxy chain | TCP | `-proxy`/`-proxy-file`: chain SOCKS5/4/HTTP/HTTPS before the endpoint |
 
-Not implemented yet: XHTTP, XDRIVE, mKCP, TUIC, WireGuard, UDP and MASQUE
-over HTTP/2 or WARP. Those need Xray-specific transports or more networking
+Not implemented yet: XDRIVE, mKCP, TUIC, WireGuard, UDP, XHTTP over HTTP/3 and
+MASQUE over HTTP/2 or WARP. Those need Xray-specific transports or more networking
 stack work; they are the next stages of this project.
 
 The `syn` / `ack` / `flood` modes from the old Hellcat-v2 sketch are intentionally
@@ -82,6 +82,29 @@ go build -o hellcat-raw .
 For MASQUE, use a target address that is reachable from the **server** side of
 the tunnel. A target on `127.0.0.1` is local to the client machine and will not
 appear in the tunnel; use a public address or the server's LAN address.
+
+### XHTTP
+
+VLESS/VMess/Trojan over XHTTP with the default session/sequence path placement:
+
+```bash
+# TLS, auto mode (packet-up over HTTP/2)
+./hellcat-raw -url 'vless://UUID@example.com:443?type=xhttp&security=tls&sni=example.com&path=%2Fx#xhttp' \
+  -clients 100 -duration 30s -target https://example.com/
+
+# REALITY, auto mode (stream-one over HTTP/2)
+./hellcat-raw -url 'vless://UUID@example.com:443?type=xhttp&security=reality&pbk=PUBLIC_KEY&sid=&fp=chrome&sni=example.com&path=%2Fx#xhttp-reality' \
+  -clients 100 -duration 30s
+```
+
+`mode` can be `auto`, `packet-up`, `stream-up` or `stream-one`. With `auto`,
+REALITY uses `stream-one` and other configurations use `packet-up`, matching
+Xray. Without TLS the client uses HTTP/1.1; with TLS/REALITY it uses HTTP/2.
+`stream-up` and `stream-one` require TLS or REALITY.
+
+`x_padding` is generated and the default path metadata is used. Not implemented:
+HTTP/3, `extra`/xmux/download settings, session/sequence placement other than
+`path`, and custom XHTTP headers.
 
 ### REALITY
 
@@ -229,7 +252,7 @@ are not generated.
 | `-username` | — | Legacy mode MASQUE username. |
 | `-password` | — | Legacy mode Trojan/Shadowsocks/Hysteria2/MASQUE password. |
 | `-method` | `aes-256-gcm` | Legacy mode Shadowsocks cipher. |
-| `-mode` | `tcp` | Transport: `tcp`, `ws`, `httpupgrade` or `grpc`. |
+| `-mode` | `tcp` | Transport: `tcp`, `ws`, `httpupgrade`, `grpc` or `xhttp`. |
 | `-service` | `GunService` | Legacy mode gRPC service name. |
 | `-wspath` | `/` | WebSocket path. |
 | `-tls` | `true` | Use TLS/WSS in legacy mode. |
@@ -248,9 +271,11 @@ are not generated.
 
 1. A link or legacy flag set is parsed into a small `Endpoint`.
 2. A transport connection is opened to the proxy server: plain TCP, TLS,
-   REALITY/uTLS, WS/WSS, HTTPUpgrade or gRPC, optionally through the `-proxy`
-   chain. WebSocket and HTTPUpgrade use the exact configured path (no random
-   suffix). gRPC opens a `/serviceName/Tun` HTTP/2 stream (TLS/h2 or h2c).
+   REALITY/uTLS, WS/WSS, HTTPUpgrade, gRPC or XHTTP, optionally through the
+   `-proxy` chain. WebSocket and HTTPUpgrade use the exact configured path (no
+   random suffix). gRPC opens a `/serviceName/Tun` HTTP/2 stream (TLS/h2 or
+   h2c). XHTTP uses packet-up/stream-up/stream-one requests over HTTP/1.1 or
+   HTTP/2 with the default path metadata and `x_padding`.
 3. The protocol handshake is written for the requested target. VLESS/Trojan use
    the raw protocol framing; VMess uses the AEAD client from
    [`metacubex`-compatible yuhaiin VMess](https://github.com/Asutorufa/yuhaiin)
@@ -277,13 +302,14 @@ go test ./...
 Unit tests cover link parsing, UUID parsing and VLESS/Trojan handshake bytes.
 The repository does not start an Xray server in tests; integration checks were
 run manually against local Xray 26.12.22 VLESS/Trojan/VMess/Shadowsocks/
-Hysteria2/MASQUE servers for TCP, WebSocket, HTTPUpgrade, gRPC, TLS, REALITY,
-QUIC and HTTP/3, including an HTTPS target. REALITY was checked for VLESS,
-Trojan and VMess (raw and gRPC), short IDs, `flow=xtls-rprx-vision` and through
-the proxy chain.
+Hysteria2/MASQUE servers for TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS,
+REALITY, QUIC and HTTP/3, including an HTTPS target. REALITY was checked for
+VLESS, Trojan and VMess (raw, gRPC and XHTTP), short IDs,
+`flow=xtls-rprx-vision` and through the proxy chain. XHTTP was checked in all
+four modes with no TLS, TLS and REALITY, including HTTPS targets and chains.
 
 ## License
 
-Project code is MIT (see [LICENSE](LICENSE)). `reality.go`, `vision.go` and `grpc.go` implement
-REALITY/Vision wire behavior and are licensed under MPL-2.0, following Xray-core;
+Project code is MIT (see [LICENSE](LICENSE)). `reality.go`, `vision.go`, `grpc.go` and `xhttp.go` implement
+Xray-compatible REALITY/Vision/gRPC/XHTTP wire behavior and are licensed under MPL-2.0, following Xray-core;
 see [LICENSE-MPL-2.0](LICENSE-MPL-2.0).

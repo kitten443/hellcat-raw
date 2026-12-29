@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-var version = "0.5.0"
+var version = "0.6.0"
 
 func main() {
 	log.SetFlags(0)
@@ -33,7 +33,7 @@ func main() {
 	username := flag.String("username", "", "legacy mode MASQUE username")
 	password := flag.String("password", "", "legacy mode Trojan/SS/Hysteria2/MASQUE password")
 	method := flag.String("method", "aes-256-gcm", "legacy mode Shadowsocks cipher")
-	mode := flag.String("mode", "tcp", "legacy mode transport: tcp, ws, httpupgrade or grpc")
+	mode := flag.String("mode", "tcp", "legacy mode transport: tcp, ws, httpupgrade, grpc or xhttp")
 	service := flag.String("service", "GunService", "legacy mode gRPC service name")
 	wsPath := flag.String("wspath", "/", "legacy mode WebSocket path")
 	useTLS := flag.Bool("tls", true, "legacy mode TLS/WSS")
@@ -165,8 +165,8 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, username, passw
 		return nil, fmt.Errorf("invalid port %d", port)
 	}
 	mode = normalizeMode(mode)
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
-		return nil, fmt.Errorf("transport %q is not supported (use tcp, ws, httpupgrade or grpc)", mode)
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" && mode != "xhttp" {
+		return nil, fmt.Errorf("transport %q is not supported (use tcp, ws, httpupgrade, grpc or xhttp)", mode)
 	}
 	if wsPath == "" {
 		wsPath = "/"
@@ -205,6 +205,9 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, username, passw
 	}
 	if ep.ServiceName == "" {
 		ep.ServiceName = "GunService"
+	}
+	if ep.Mode == "xhttp" && ep.XHTTPMode == "" {
+		ep.XHTTPMode = "auto"
 	}
 	if proto == "masque" {
 		ep.Authority = func() string {

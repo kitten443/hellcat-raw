@@ -40,6 +40,9 @@ func dialServerTCP(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 }
 
 func dialUpstream(ctx context.Context, ep *Endpoint) (net.Conn, error) {
+	if ep.Mode == "xhttp" {
+		return dialXHTTP(ctx, ep)
+	}
 	if ep.Mode == "grpc" {
 		if ep.grpc == nil {
 			return nil, fmt.Errorf("grpc transport is not initialized")

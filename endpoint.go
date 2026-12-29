@@ -41,6 +41,7 @@ type Endpoint struct {
 	Proxy        *ProxySpec  // direct SOCKS/HTTP outbound (no VLESS/Trojan/etc.)
 	Upstreams    []ProxySpec // optional TCP proxy chain to reach this endpoint
 	ServiceName  string      // gRPC service name
+	XHTTPMode    string
 	Reality      *RealityConfig
 	grpc         *grpcTransport
 }
@@ -107,7 +108,7 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" && mode != "xhttp" {
 		return nil, fmt.Errorf("vless: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -125,8 +126,8 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		if err != nil {
 			return nil, fmt.Errorf("vless: %w", err)
 		}
-		if mode != "tcp" && mode != "grpc" {
-			return nil, fmt.Errorf("vless: REALITY supports only tcp and grpc transports")
+		if mode != "tcp" && mode != "grpc" && mode != "xhttp" {
+			return nil, fmt.Errorf("vless: REALITY supports only tcp, grpc and xhttp transports")
 		}
 		reality = realityCfg
 	default:
@@ -164,6 +165,13 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		}
 		authority = queryValue(q, "authority", "host")
 	}
+	xhttpMode := ""
+	if mode == "xhttp" {
+		xhttpMode, err = normalizeXHTTPMode(q.Get("mode"))
+		if err != nil {
+			return nil, fmt.Errorf("vless: %w", err)
+		}
+	}
 	return &Endpoint{
 		Proto:       "vless",
 		Server:      host,
@@ -178,6 +186,7 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		Flow:        flow,
 		ServiceName: serviceName,
 		Authority:   authority,
+		XHTTPMode:   xhttpMode,
 		Reality:     reality,
 	}, nil
 }
@@ -213,7 +222,7 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" && mode != "xhttp" {
 		return nil, fmt.Errorf("trojan: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -231,8 +240,8 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 		if err != nil {
 			return nil, fmt.Errorf("trojan: %w", err)
 		}
-		if mode != "tcp" && mode != "grpc" {
-			return nil, fmt.Errorf("trojan: REALITY supports only tcp and grpc transports")
+		if mode != "tcp" && mode != "grpc" && mode != "xhttp" {
+			return nil, fmt.Errorf("trojan: REALITY supports only tcp, grpc and xhttp transports")
 		}
 		reality = realityCfg
 	default:
@@ -258,6 +267,13 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 		}
 		authority = queryValue(q, "authority", "host")
 	}
+	xhttpMode := ""
+	if mode == "xhttp" {
+		xhttpMode, err = normalizeXHTTPMode(q.Get("mode"))
+		if err != nil {
+			return nil, fmt.Errorf("trojan: %w", err)
+		}
+	}
 	return &Endpoint{
 		Proto:       "trojan",
 		Server:      host,
@@ -271,6 +287,7 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 		Password:    password,
 		ServiceName: serviceName,
 		Authority:   authority,
+		XHTTPMode:   xhttpMode,
 		Reality:     reality,
 	}, nil
 }
@@ -344,7 +361,7 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" && mode != "xhttp" {
 		return nil, fmt.Errorf("vmess: transport %q is not implemented yet", mode)
 	}
 	var useTLS bool
@@ -363,8 +380,8 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 		if err != nil {
 			return nil, fmt.Errorf("vmess: %w", err)
 		}
-		if mode != "tcp" && mode != "grpc" {
-			return nil, fmt.Errorf("vmess: REALITY supports only tcp and grpc transports")
+		if mode != "tcp" && mode != "grpc" && mode != "xhttp" {
+			return nil, fmt.Errorf("vmess: REALITY supports only tcp, grpc and xhttp transports")
 		}
 		reality = realityCfg
 	default:
@@ -391,6 +408,10 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 		}
 		authority = strings.TrimSpace(v.Host)
 	}
+	xhttpMode := ""
+	if mode == "xhttp" {
+		xhttpMode = "auto"
+	}
 	return &Endpoint{
 		Proto:       "vmess",
 		Name:        v.Ps,
@@ -406,6 +427,7 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 		AlterID:     int(v.Aid),
 		ServiceName: serviceName,
 		Authority:   authority,
+		XHTTPMode:   xhttpMode,
 		Reality:     reality,
 	}, nil
 }
@@ -435,7 +457,7 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" && mode != "xhttp" {
 		return nil, fmt.Errorf("vmess: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -448,8 +470,8 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 		if err != nil {
 			return nil, fmt.Errorf("vmess: %w", err)
 		}
-		if mode != "tcp" && mode != "grpc" {
-			return nil, fmt.Errorf("vmess: REALITY supports only tcp and grpc transports")
+		if mode != "tcp" && mode != "grpc" && mode != "xhttp" {
+			return nil, fmt.Errorf("vmess: REALITY supports only tcp, grpc and xhttp transports")
 		}
 		reality = realityCfg
 	} else if security != "" && security != "none" {
@@ -480,6 +502,13 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 		}
 		authority = queryValue(q, "authority", "host")
 	}
+	xhttpMode := ""
+	if mode == "xhttp" {
+		xhttpMode, err = normalizeXHTTPMode(q.Get("mode"))
+		if err != nil {
+			return nil, fmt.Errorf("vmess: %w", err)
+		}
+	}
 	return &Endpoint{
 		Proto:       "vmess",
 		Server:      host,
@@ -494,6 +523,7 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 		AlterID:     aid,
 		ServiceName: serviceName,
 		Authority:   authority,
+		XHTTPMode:   xhttpMode,
 		Reality:     reality,
 	}, nil
 }
@@ -669,8 +699,26 @@ func normalizeMode(raw string) string {
 		return "httpupgrade"
 	case "grpc":
 		return "grpc"
+	case "xhttp", "splithttp":
+		return "xhttp"
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func normalizeXHTTPMode(raw string) (string, error) {
+	mode := strings.ToLower(strings.TrimSpace(raw))
+	switch mode {
+	case "", "auto":
+		return "auto", nil
+	case "packet-up", "packetup", "packet_up":
+		return "packet-up", nil
+	case "stream-up", "streamup", "stream_up":
+		return "stream-up", nil
+	case "stream-one", "streamone", "stream_one":
+		return "stream-one", nil
+	default:
+		return "", fmt.Errorf("unsupported XHTTP mode %q", raw)
 	}
 }
 

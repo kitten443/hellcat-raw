@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0] — 2026-12-29
+
+- XHTTP transport for VLESS/VMess/Trojan: `auto`, `packet-up`, `stream-up` and
+  `stream-one`; HTTP/1.1 and HTTP/2; TLS and REALITY; default path metadata and
+  `x_padding`; `-proxy` chains.
+- Tests for XHTTP link parsing, path metadata and padding.
+- XHTTP/REALITY documentation.
+
 ## [0.5.0] — 2026-12-29
 
 - REALITY client for VLESS/VMess/Trojan over raw TCP and gRPC, with uTLS
