@@ -1,4 +1,4 @@
-package main
+package hellcat
 
 import (
 	"encoding/base64"
@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/kitten443/hellcat-raw/internal/vlessenc"
 )
 
 // Endpoint is a parsed client-side proxy endpoint. It is deliberately small:
@@ -41,6 +43,7 @@ type Endpoint struct {
 	Proxy             *ProxySpec  // direct SOCKS/HTTP outbound (no VLESS/Trojan/etc.)
 	Upstreams         []ProxySpec // optional TCP proxy chain to reach this endpoint
 	ServiceName       string      // gRPC service name
+	Encryption        *vlessenc.ClientInstance
 	XHTTPMode         string
 	XHTTP             *XHTTPConfig
 	xhttpUploadPool   *xhttpPool
@@ -137,6 +140,10 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		return nil, fmt.Errorf("vless: unsupported security %q", security)
 	}
 	flow := strings.TrimSpace(q.Get("flow"))
+	encryption, err := vlessenc.FromString(q.Get("encryption"))
+	if err != nil {
+		return nil, fmt.Errorf("vless: %w", err)
+	}
 	if flow != "" {
 		if flow != "xtls-rprx-vision" {
 			return nil, fmt.Errorf("vless: flow %q is not implemented yet", flow)
@@ -144,12 +151,9 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		if mode != "tcp" {
 			return nil, fmt.Errorf("vless: flow %q requires the tcp transport", flow)
 		}
-		if !useTLS && reality == nil {
-			return nil, fmt.Errorf("vless: flow %q requires TLS or REALITY", flow)
+		if !useTLS && reality == nil && encryption == nil {
+			return nil, fmt.Errorf("vless: flow %q requires TLS, REALITY or VLESS Encryption", flow)
 		}
-	}
-	if enc := strings.TrimSpace(q.Get("encryption")); enc != "" && !strings.EqualFold(enc, "none") {
-		return nil, fmt.Errorf("vless: VLESS Encryption is not implemented yet")
 	}
 	sni := queryValue(q, "sni")
 	if sni == "" {
@@ -194,6 +198,7 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		XHTTPMode:   xhttpMode,
 		XHTTP:       xhttpCfg,
 		Reality:     reality,
+		Encryption:  encryption,
 	}, nil
 }
 

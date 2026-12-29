@@ -4,7 +4,7 @@
 //
 // REALITY/Vision wire behavior follows Xray-core (MPL-2.0).
 
-package main
+package hellcat
 
 import (
 	"context"

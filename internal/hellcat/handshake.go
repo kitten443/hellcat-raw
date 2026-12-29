@@ -1,4 +1,4 @@
-package main
+package hellcat
 
 import (
 	"crypto/sha256"

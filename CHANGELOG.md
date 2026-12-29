@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0] — 2026-12-29
+
+- VLESS Encryption support: `mlkem768x25519plus` client with X25519 or
+  ML-KEM-768 server keys, `native`/`xorpub`/`random` modes, `1rtt`/`0rtt`
+  tickets, padding profiles, REALITY/Vision/transport combinations and
+  invalid-link rejection.
+- New `-encryption` legacy flag.
+- Repository layout: `cmd/hellcat-raw`, `internal/hellcat`,
+  `internal/vlessenc`.
+- Documentation, tests and updated build instructions.
+
 ## [0.7.0] — 2026-12-29
 
 - XHTTP HTTP/3 (`alpn=h3`), including H3 `downloadSettings` and stream modes.

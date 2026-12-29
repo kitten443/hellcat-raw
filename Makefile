@@ -9,7 +9,7 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 .PHONY: build test vet fmt check install uninstall clean
 
 build:
-	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) .
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/hellcat-raw
 
 test:
 	$(GO) test ./...
@@ -18,7 +18,7 @@ vet:
 	$(GO) vet ./...
 
 fmt:
-	gofmt -w *.go
+	gofmt -w ./cmd ./internal
 
 check: fmt vet
 

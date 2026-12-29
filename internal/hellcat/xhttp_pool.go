@@ -4,7 +4,7 @@
 //
 // XHTTP xmux-style client pooling follows Xray-core (MPL-2.0).
 
-package main
+package hellcat
 
 import (
 	"crypto/rand"

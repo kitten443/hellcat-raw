@@ -1,4 +1,4 @@
-package main
+package hellcat
 
 import (
 	"bufio"
@@ -14,11 +14,12 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/kitten443/hellcat-raw/internal/vlessenc"
 )
 
-var version = "0.7.0"
-
-func main() {
+// Main is the command-line entry point used by cmd/hellcat-raw.
+func Main(version string) {
 	log.SetFlags(0)
 
 	link := flag.String("url", "", "single proxy link (vless://, vmess://, trojan://, ss://, hysteria2://, masque://, socks5://, socks4://, http://, https://)")
@@ -30,6 +31,7 @@ func main() {
 	server := flag.String("server", "127.0.0.1", "legacy mode server address")
 	port := flag.Int("port", 443, "legacy mode server port")
 	uuidFlag := flag.String("uuid", "", "legacy mode VLESS/VMess UUID")
+	encryption := flag.String("encryption", "", "legacy mode VLESS encryption (none or mlkem768x25519plus...)")
 	username := flag.String("username", "", "legacy mode MASQUE username")
 	password := flag.String("password", "", "legacy mode Trojan/SS/Hysteria2/MASQUE password")
 	method := flag.String("method", "aes-256-gcm", "legacy mode Shadowsocks cipher")
@@ -105,7 +107,7 @@ func main() {
 			}
 		}
 	} else {
-		ep, err := endpointFromFlags(*proto, *server, *port, *uuidFlag, *username, *password, *method, *mode, *wsPath, *sni, *scy, *service, *aid, *useTLS, *insecure, tlsSet)
+		ep, err := endpointFromFlags(*proto, *server, *port, *uuidFlag, *encryption, *username, *password, *method, *mode, *wsPath, *sni, *scy, *service, *aid, *useTLS, *insecure, tlsSet)
 		if err != nil {
 			logf("%v", err)
 			os.Exit(2)
@@ -151,7 +153,7 @@ func main() {
 	}
 }
 
-func endpointFromFlags(proto, server string, port int, uuidFlag, username, password, method, mode, wsPath, sni, scy, service string, aid int, useTLS, insecure, tlsSet bool) (*Endpoint, error) {
+func endpointFromFlags(proto, server string, port int, uuidFlag, encryption, username, password, method, mode, wsPath, sni, scy, service string, aid int, useTLS, insecure, tlsSet bool) (*Endpoint, error) {
 	proto = strings.ToLower(strings.TrimSpace(proto))
 	switch proto {
 	case "vless", "vmess", "trojan", "ss", "hysteria2", "masque":
@@ -205,6 +207,16 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, username, passw
 	}
 	if ep.ServiceName == "" {
 		ep.ServiceName = "GunService"
+	}
+	if strings.TrimSpace(encryption) != "" {
+		if proto != "vless" {
+			return nil, fmt.Errorf("-encryption is only supported for VLESS")
+		}
+		enc, err := vlessenc.FromString(encryption)
+		if err != nil {
+			return nil, fmt.Errorf("vless: %w", err)
+		}
+		ep.Encryption = enc
 	}
 	if ep.Mode == "xhttp" && ep.XHTTPMode == "" {
 		ep.XHTTPMode = "auto"

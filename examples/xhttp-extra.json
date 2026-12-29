@@ -1,0 +1,17 @@
+{
+  "headers": {
+    "X-Client": "hellcat"
+  },
+  "xPaddingBytes": "100-1000",
+  "sessionIDPlacement": "path",
+  "seqPlacement": "path",
+  "uplinkDataPlacement": "auto",
+  "xmux": {
+    "maxConnections": "3-3",
+    "maxConcurrency": "0",
+    "cMaxReuseTimes": "0",
+    "hMaxRequestTimes": "600-900",
+    "hMaxReusableSecs": "1800-3000",
+    "hKeepAlivePeriod": 0
+  }
+}

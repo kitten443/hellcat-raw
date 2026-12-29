@@ -1,0 +1,27 @@
+# One link per line. Use with:
+#   ./hellcat-raw -list examples/links.txt -clients 50 -duration 30s
+# These are placeholders; replace host, UUID, keys and credentials.
+
+# VLESS + TLS
+vless://00000000-0000-4000-8000-000000000001@example.com:443?security=tls&sni=example.com#vless-tls
+
+# VLESS + REALITY + Vision
+vless://00000000-0000-4000-8000-000000000001@example.com:443?security=reality&pbk=PUBLIC_KEY&sid=&fp=chrome&sni=example.com&flow=xtls-rprx-vision#vless-reality
+
+# VLESS + XHTTP + HTTP/3
+vless://00000000-0000-4000-8000-000000000001@example.com:443?type=xhttp&security=tls&sni=example.com&alpn=h3&path=%2Fx#vless-xhttp-h3
+
+# VLESS Encryption (get encryption= from `xray vlessenc`; server uses matching decryption=)
+vless://00000000-0000-4000-8000-000000000001@example.com:443?security=none&encryption=mlkem768x25519plus.native.0rtt.KEY#vless-enc
+
+# Trojan
+trojan://PASSWORD@example.com:443?security=tls&sni=example.com#trojan
+
+# Hysteria2
+hysteria2://AUTH@example.com:443?sni=example.com&insecure=1#hy2
+
+# MASQUE CONNECT-IP over HTTP/3
+masque://USER:PASS@example.com:443?alpn=h3&sni=example.com&insecure=1#masque
+
+# Direct SOCKS5 proxy endpoint
+socks5://user:pass@proxy.example.com:1080#socks5

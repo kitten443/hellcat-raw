@@ -2,8 +2,9 @@
 
 «Сырой» Go-клиент для нагрузочного тестирования прокси. Он говорит с прокси
 напрямую и **не запускает и не использует Xray-core**. Каждый запрос проходит
-через валидный хендшейк (VLESS, VMess, Trojan или Shadowsocks), после чего через
-прокси отправляется реальный HTTP-запрос.
+через валидный хендшейк (VLESS, VMess, Trojan, Shadowsocks, Hysteria2, MASQUE
+или прямой SOCKS/HTTP-прокси), после чего через прокси отправляется реальный
+HTTP-запрос.
 
 Использовать только на своей инфраструктуре или при явном разрешении.
 
@@ -11,7 +12,7 @@
 
 | Протокол | Транспорты | Примечания |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision`; пока без VLESS Encryption |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision`; VLESS Encryption (X25519/ML-KEM-768, native/xorpub/random, 0-RTT) |
 | VMess | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | AEAD, `alterId` опционально, шифры `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | SHA-224 пароль + команда + адрес/порт + CRLF; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Shadowsocks | TCP | AEAD и Shadowsocks 2022; SIP003-плагины не поддерживаются |
@@ -33,12 +34,22 @@
 Требуется Go 1.26+ (из-за текущих QUIC/gVisor-зависимостей).
 
 ```bash
-go install github.com/kitten443/hellcat-raw@latest
+go install github.com/kitten443/hellcat-raw/cmd/hellcat-raw@latest
 # или
 git clone https://github.com/kitten443/hellcat-raw.git
 cd hellcat-raw
-go build -o hellcat-raw .
+go build -o hellcat-raw ./cmd/hellcat-raw
 ```
+
+Структура:
+
+```
+cmd/hellcat-raw/     точка входа CLI
+internal/hellcat/    парсинг ссылок, транспорты, протоколы, движок, CLI
+internal/vlessenc/   VLESS Encryption (X25519/ML-KEM-768, 0-RTT)
+```
+
+См. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) и [`examples/`](examples/) — карта файлов и примеры ссылок.
 
 ## Использование
 
@@ -123,6 +134,33 @@ path/host/опциями XHTTP).
 
 HTTP/3 нельзя использовать с TCP-цепочкой `-proxy`; для цепочек — direct или
 H1/H2. REALITY XHTTP всегда использует HTTP/2, как в Xray.
+
+### VLESS Encryption
+
+`encryption=` поддерживается для VLESS. Значение `encryption` берётся из
+`xray vlessenc` (на сервере — парный `decryption`):
+
+```bash
+./hellcat-raw -url 'vless://UUID@example.com:443?security=none&encryption=mlkem768x25519plus.native.0rtt.KEY#enc' \
+  -clients 100 -duration 30s -target https://example.com/
+
+# legacy-флаги
+./hellcat-raw -proto vless -server example.com -port 443 -uuid UUID \
+  -encryption 'mlkem768x25519plus.native.0rtt.KEY' -tls=false ...
+```
+
+Формат: `mlkem768x25519plus.<mode>.<rtt>.<padding>.<key>...`
+
+- режимы: `native`, `xorpub`, `random`;
+- RTT: `1rtt` или `0rtt` (0-RTT-тикеты кешируются на ссылку);
+- padding-блоки вида `100-111-1111.75-0-111.50-0-3333`;
+- публичные ключи сервера: X25519 (32 байта) или ML-KEM-768 (1184 байта),
+  base64url.
+
+Работает со всеми VLESS-транспортами, REALITY и `flow=xtls-rprx-vision`.
+`encryption=none` или отсутствие поля — обычный VLESS без шифрования.
+Некорректные/неподдерживаемые значения отклоняются при разборе ссылки, без
+молчаливого даунгрейда.
 
 ### REALITY
 
@@ -267,6 +305,7 @@ Shadowsocks, прямые прокси). Hysteria2 и MASQUE использую�
 | `-uuid` | — | UUID для VLESS/VMess. |
 | `-username` | — | Логин MASQUE в legacy-режиме. |
 | `-password` | — | Пароль для Trojan/Shadowsocks/Hysteria2/MASQUE. |
+| `-encryption` | — | VLESS Encryption в legacy-режиме (`none` или `mlkem768x25519plus...`). |
 | `-method` | `aes-256-gcm` | Шифр Shadowsocks. |
 | `-mode` | `tcp` | Транспорт: `tcp`, `ws`, `httpupgrade`, `grpc` или `xhttp`. |
 | `-service` | `GunService` | gRPC service name в legacy-режиме. |
@@ -322,10 +361,12 @@ Shadowsocks/Hysteria2/MASQUE-серверы, TCP/WebSocket/HTTPUpgrade/gRPC/XHTT
 short ID, `flow=xtls-rprx-vision` и через цепочку прокси. XHTTP проверен во всех
 четырёх режимах без TLS, с TLS, REALITY и HTTP/3, с кастомными
 `extra`/размещениями/padding/header-payload, `downloadSettings`, `xmux` и через
-цепочки прокси (H1/H2).
+цепочки прокси (H1/H2). VLESS Encryption проверен с ключами X25519 и ML-KEM-768,
+во всех трёх режимах, с 0-RTT, padding, Vision и REALITY.
 
 ## Лицензия
 
-Код проекта — MIT (см. [LICENSE](LICENSE)). `reality.go`, `vision.go`, `grpc.go`, `xhttp.go`, `xhttp_config.go` и `xhttp_pool.go` реализуют
-Xray-совместимые REALITY/Vision/gRPC/XHTTP и лицензированы по MPL-2.0 (по мотивам Xray-core); см.
-[LICENSE-MPL-2.0](LICENSE-MPL-2.0).
+Код проекта — MIT (см. [LICENSE](LICENSE)). `internal/hellcat/reality.go`, `vision.go`, `grpc.go`, `xhttp.go`,
+`xhttp_config.go`, `xhttp_pool.go` и `internal/vlessenc/vlessenc.go` реализуют
+Xray-совместимые REALITY/Vision/gRPC/XHTTP/VLESS-Encryption и лицензированы по
+MPL-2.0 (по мотивам Xray-core); см. [LICENSE-MPL-2.0](LICENSE-MPL-2.0).

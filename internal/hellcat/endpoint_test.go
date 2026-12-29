@@ -1,4 +1,4 @@
-package main
+package hellcat
 
 import (
 	"bytes"
@@ -106,6 +106,31 @@ func TestParseVLESSGRPCLink(t *testing.T) {
 	}
 	if ep.ServiceName != "GunService" {
 		t.Fatalf("unexpected default service name: %q", ep.ServiceName)
+	}
+}
+
+func TestParseVLESSEncryptionLink(t *testing.T) {
+	key := "eciS-w3z3fI_3FZUg4LBFQbdrH-ah3QFt_I4QPtdt1E"
+	ep, err := parseLink("vless://" + testUUID + "@example.com:443?security=none&encryption=mlkem768x25519plus.native.0rtt." + key + "#enc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Encryption == nil || ep.Encryption.Seconds != 1 || len(ep.Encryption.NfsPKeysBytes) != 1 {
+		t.Fatalf("unexpected encryption: %+v", ep.Encryption)
+	}
+	ep, err = parseLink("vless://" + testUUID + "@example.com:443?security=none&encryption=none#enc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Encryption != nil {
+		t.Fatalf("encryption=none should be nil")
+	}
+	ep, err = parseLink("vless://" + testUUID + "@example.com:443?security=none&flow=xtls-rprx-vision&encryption=mlkem768x25519plus.native.0rtt." + key + "#enc")
+	if err != nil || ep.Flow != "xtls-rprx-vision" || ep.Encryption == nil {
+		t.Fatalf("encryption+vision parse failed: %v %+v", err, ep)
+	}
+	if _, err := parseLink("vless://" + testUUID + "@example.com:443?security=none&encryption=bad"); err == nil {
+		t.Fatal("expected invalid encryption error")
 	}
 }
 

@@ -1,4 +1,4 @@
-package main
+package hellcat
 
 import (
 	"context"
@@ -162,6 +162,14 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 	upstream, err := dialUpstream(ctx, p.ep)
 	if err != nil {
 		return nil, err
+	}
+	if p.ep.Proto == "vless" && p.ep.Encryption != nil {
+		encrypted, err := p.ep.Encryption.Handshake(upstream)
+		if err != nil {
+			_ = upstream.Close()
+			return nil, fmt.Errorf("vless encryption handshake: %w", err)
+		}
+		upstream = encrypted
 	}
 	var request []byte
 	switch p.ep.Proto {

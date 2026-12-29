@@ -2,8 +2,8 @@
 
 A raw Go proxy load client. It speaks proxy protocols directly and **does not
 run or depend on Xray-core**. Every request uses a valid protocol handshake
-(VLESS, VMess, Trojan or Shadowsocks) and then a real HTTP request through the
-proxy.
+(VLESS, VMess, Trojan, Shadowsocks, Hysteria2, MASQUE, or a direct
+SOCKS/HTTP proxy) and then a real HTTP request through the proxy.
 
 Use it only on infrastructure you own or are explicitly allowed to test.
 
@@ -11,7 +11,7 @@ Use it only on infrastructure you own or are explicitly allowed to test.
 
 | Protocol | Transports | Notes |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision`; no VLESS Encryption yet |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision`; VLESS Encryption (X25519/ML-KEM-768, native/xorpub/random, 0-RTT) |
 | VMess | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | SHA-224 password hash + command + address/port + CRLF; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Shadowsocks | TCP | AEAD and Shadowsocks 2022 ciphers; SIP003 plugins are not supported |
@@ -33,12 +33,22 @@ handshakes. "Intensity" comes from concurrency and rate, not from junk packets.
 Go 1.26+ is required by the current QUIC/gVisor dependencies.
 
 ```bash
-go install github.com/kitten443/hellcat-raw@latest
+go install github.com/kitten443/hellcat-raw/cmd/hellcat-raw@latest
 # or
 git clone https://github.com/kitten443/hellcat-raw.git
 cd hellcat-raw
-go build -o hellcat-raw .
+go build -o hellcat-raw ./cmd/hellcat-raw
 ```
+
+Project layout:
+
+```
+cmd/hellcat-raw/     CLI entry point
+internal/hellcat/    link parsing, transports, protocols, engine, CLI
+internal/vlessenc/   VLESS Encryption client (X25519/ML-KEM-768, 0-RTT)
+```
+
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`examples/`](examples/) for a file map and sample links.
 
 ## Usage
 
@@ -126,6 +136,32 @@ XHTTP path/host/options).
 
 HTTP/3 cannot be combined with `-proxy` TCP chains; use direct or H1/H2 for
 chained traffic. REALITY XHTTP always uses HTTP/2, as in Xray.
+
+### VLESS Encryption
+
+`encryption=` is supported for VLESS. Take the `encryption` value from
+`xray vlessenc` (the server uses the matching `decryption` value):
+
+```bash
+./hellcat-raw -url 'vless://UUID@example.com:443?security=none&encryption=mlkem768x25519plus.native.0rtt.KEY#enc' \
+  -clients 100 -duration 30s -target https://example.com/
+
+# legacy flags
+./hellcat-raw -proto vless -server example.com -port 443 -uuid UUID \
+  -encryption 'mlkem768x25519plus.native.0rtt.KEY' -tls=false ...
+```
+
+Format: `mlkem768x25519plus.<mode>.<rtt>.<padding>.<key>...`
+
+- modes: `native`, `xorpub`, `random`;
+- RTT: `1rtt` or `0rtt` (0-RTT tickets are cached per link);
+- padding blocks such as `100-111-1111.75-0-111.50-0-3333`;
+- server public keys: X25519 (32 bytes) or ML-KEM-768 (1184 bytes), base64url.
+
+Supported with all VLESS transports, REALITY and `flow=xtls-rprx-vision`.
+`encryption=none` or an absent field means standard VLESS without encryption.
+Invalid or unsupported values fail during link parsing; there is no silent
+downgrade.
 
 ### REALITY
 
@@ -272,6 +308,7 @@ are not generated.
 | `-uuid` | — | Legacy mode VLESS/VMess UUID. |
 | `-username` | — | Legacy mode MASQUE username. |
 | `-password` | — | Legacy mode Trojan/Shadowsocks/Hysteria2/MASQUE password. |
+| `-encryption` | — | Legacy mode VLESS Encryption value (`none` or `mlkem768x25519plus...`). |
 | `-method` | `aes-256-gcm` | Legacy mode Shadowsocks cipher. |
 | `-mode` | `tcp` | Transport: `tcp`, `ws`, `httpupgrade`, `grpc` or `xhttp`. |
 | `-service` | `GunService` | Legacy mode gRPC service name. |
@@ -330,10 +367,12 @@ VLESS, Trojan and VMess (raw, gRPC and XHTTP), short IDs,
 `flow=xtls-rprx-vision` and through the proxy chain. XHTTP was checked in all
 four modes with no TLS, TLS, REALITY and HTTP/3, with custom
 `extra`/placements/padding/header payloads, `downloadSettings`, `xmux`, and
-through proxy chains (H1/H2).
+through proxy chains (H1/H2). VLESS Encryption was checked with X25519 and
+ML-KEM-768 keys, all three modes, 0-RTT, padding, Vision and REALITY.
 
 ## License
 
-Project code is MIT (see [LICENSE](LICENSE)). `reality.go`, `vision.go`, `grpc.go`, `xhttp.go`, `xhttp_config.go` and `xhttp_pool.go` implement
-Xray-compatible REALITY/Vision/gRPC/XHTTP wire behavior and are licensed under MPL-2.0, following Xray-core;
-see [LICENSE-MPL-2.0](LICENSE-MPL-2.0).
+Project code is MIT (see [LICENSE](LICENSE)). `internal/hellcat/reality.go`, `vision.go`, `grpc.go`, `xhttp.go`,
+`xhttp_config.go`, `xhttp_pool.go` and `internal/vlessenc/vlessenc.go` implement
+Xray-compatible REALITY/Vision/gRPC/XHTTP/VLESS-Encryption wire behavior and are
+licensed under MPL-2.0; see [LICENSE-MPL-2.0](LICENSE-MPL-2.0).
