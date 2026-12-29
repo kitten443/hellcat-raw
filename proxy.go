@@ -9,6 +9,8 @@ import (
 	"github.com/Asutorufa/yuhaiin/pkg/net/netapi"
 	"github.com/Asutorufa/yuhaiin/pkg/net/proxy/vmess"
 	"github.com/Asutorufa/yuhaiin/pkg/protos/node/protocol"
+	hyclient "github.com/apernet/hysteria/core/v2/client"
+	"github.com/apernet/hysteria/extras/v2/obfs"
 	sscore "github.com/go-gost/go-shadowsocks2/core"
 	sssocks "github.com/go-gost/go-shadowsocks2/socks"
 	ssutils "github.com/go-gost/go-shadowsocks2/utils"
@@ -21,13 +23,14 @@ type Proxy interface {
 }
 
 type endpointProxy struct {
-	ep    *Endpoint
-	uuid  [16]byte
-	vmess netapi.Proxy
-	ss    *sscore.TCPClient
+	ep       *Endpoint
+	uuid     [16]byte
+	vmess    netapi.Proxy
+	ss       *sscore.TCPClient
+	hysteria hyclient.Client
 }
 
-func newProxy(ep *Endpoint) (Proxy, error) {
+func newProxy(ctx context.Context, ep *Endpoint) (Proxy, error) {
 	p := &endpointProxy{ep: ep}
 	switch ep.Proto {
 	case "vless":
@@ -61,6 +64,14 @@ func newProxy(ep *Endpoint) (Proxy, error) {
 		}
 		client := sscore.NewTCPClient(sscore.ClientConfig{Cipher: cipher})
 		p.ss = &client
+	case "hysteria2":
+		hysteriaClient, err := newHysteria2Client(ep)
+		if err != nil {
+			return nil, fmt.Errorf("hysteria2: %w", err)
+		}
+		p.hysteria = hysteriaClient
+	case "masque":
+		return newMasqueProxy(ctx, ep)
 	default:
 		return nil, fmt.Errorf("unsupported protocol %q", ep.Proto)
 	}
@@ -101,6 +112,12 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 		conn, err := p.vmess.Conn(ctx, target)
 		if err != nil {
 			return nil, fmt.Errorf("vmess dial: %w", err)
+		}
+		return conn, nil
+	case "hysteria2":
+		conn, err := p.hysteria.TCP(addr)
+		if err != nil {
+			return nil, fmt.Errorf("hysteria2 dial: %w", err)
 		}
 		return conn, nil
 	case "ss":
@@ -149,5 +166,56 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 }
 
 func (p *endpointProxy) Close() error {
+	if p.hysteria != nil {
+		return p.hysteria.Close()
+	}
 	return nil
+}
+
+// hysteriaConnFactory makes the UDP socket used by Hysteria2, optionally
+// wrapped in Salamander obfuscation.
+type hysteriaConnFactory struct {
+	obfs string
+	psk  []byte
+}
+
+func (f *hysteriaConnFactory) New(net.Addr) (net.PacketConn, error) {
+	conn, err := net.ListenUDP("udp", nil)
+	if err != nil {
+		return nil, err
+	}
+	if f.obfs == "" {
+		return conn, nil
+	}
+	if f.obfs != "salamander" {
+		_ = conn.Close()
+		return nil, fmt.Errorf("unsupported obfs %q", f.obfs)
+	}
+	wrapped, err := obfs.WrapPacketConnSalamander(conn, f.psk)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	return wrapped, nil
+}
+
+func newHysteria2Client(ep *Endpoint) (hyclient.Client, error) {
+	serverAddr, err := net.ResolveUDPAddr("udp", ep.address())
+	if err != nil {
+		return nil, err
+	}
+	cfg := &hyclient.Config{
+		ConnFactory: &hysteriaConnFactory{obfs: ep.Obfs, psk: []byte(ep.ObfsPassword)},
+		ServerAddr:  serverAddr,
+		Auth:        ep.Password,
+		TLSConfig: hyclient.TLSConfig{
+			ServerName:         ep.SNI,
+			InsecureSkipVerify: ep.Insecure, //nolint:gosec
+		},
+	}
+	client, _, err := hyclient.NewClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return client, nil
 }

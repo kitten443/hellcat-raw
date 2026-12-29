@@ -15,22 +15,29 @@ import (
 // it describes only what the raw handshake needs and does not build an Xray
 // config.
 type Endpoint struct {
-	Proto    string // vless, vmess, trojan, ss
-	Name     string
-	Server   string
-	Port     int
-	TLS      bool
-	Insecure bool
-	SNI      string
-	Mode     string // tcp or ws
-	WSPath   string
-	WSHost   string
-	UUID     string
-	Password string
-	Method   string // shadowsocks cipher
-	Security string // vmess cipher: auto, aes-128-gcm, chacha20-poly1305, none
-	AlterID  int
-	Flow     string
+	Proto        string // vless, vmess, trojan, ss
+	Name         string
+	Server       string
+	Port         int
+	TLS          bool
+	Insecure     bool
+	SNI          string
+	Mode         string // tcp or ws
+	WSPath       string
+	WSHost       string
+	UUID         string
+	Password     string
+	Method       string // shadowsocks cipher
+	Security     string // vmess cipher: auto, aes-128-gcm, chacha20-poly1305, none
+	AlterID      int
+	Flow         string
+	Obfs         string // hysteria2 obfuscation (salamander)
+	ObfsPassword string
+	Username     string // masque Basic auth user
+	Authority    string // masque :authority / HTTP Host
+	Path         string // masque CONNECT-IP path
+	RemoteDNS    []string
+	MTU          int
 }
 
 func (e *Endpoint) address() string {
@@ -53,9 +60,9 @@ func parseLink(raw string) (*Endpoint, error) {
 	case strings.HasPrefix(lower, "ss://"):
 		return parseShadowsocksLink(raw)
 	case strings.HasPrefix(lower, "hysteria2://"), strings.HasPrefix(lower, "hy2://"):
-		return nil, fmt.Errorf("hysteria2 is not implemented yet")
+		return parseHysteria2Link(raw)
 	case strings.HasPrefix(lower, "masque://"):
-		return nil, fmt.Errorf("masque is not implemented yet")
+		return parseMasqueLink(raw)
 	case strings.HasPrefix(lower, "tuic://"):
 		return nil, fmt.Errorf("tuic is not supported by xray-core either")
 	}
@@ -90,7 +97,7 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
 		return nil, fmt.Errorf("vless: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -167,7 +174,7 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
 		return nil, fmt.Errorf("trojan: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -274,7 +281,7 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
 		return nil, fmt.Errorf("vmess: transport %q is not implemented yet", mode)
 	}
 	useTLS := strings.EqualFold(strings.TrimSpace(v.TLS), "tls")
@@ -331,7 +338,7 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
 		return nil, fmt.Errorf("vmess: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -534,6 +541,8 @@ func normalizeMode(raw string) string {
 		return "tcp"
 	case "ws", "websocket":
 		return "ws"
+	case "httpupgrade":
+		return "httpupgrade"
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}

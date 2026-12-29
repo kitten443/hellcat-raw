@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,6 +35,9 @@ func proxyTLSConfig(ep *Endpoint) *tls.Config {
 func dialUpstream(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 	if ep.Mode == "ws" {
 		return dialWebSocket(ctx, ep)
+	}
+	if ep.Mode == "httpupgrade" {
+		return dialHTTPUpgrade(ctx, ep)
 	}
 	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", ep.address())
@@ -169,4 +176,81 @@ func (c *wsConn) SetReadDeadline(t time.Time) error {
 
 func (c *wsConn) SetWriteDeadline(t time.Time) error {
 	return c.conn.SetWriteDeadline(t)
+}
+
+func dialHTTPUpgrade(ctx context.Context, ep *Endpoint) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", ep.address())
+	if err != nil {
+		return nil, err
+	}
+	if ep.TLS {
+		cfg := proxyTLSConfig(ep)
+		cfg.NextProtos = []string{"http/1.1"}
+		tlsConn := tls.Client(conn, cfg)
+		handshakeCtx, cancel := context.WithTimeout(ctx, dialTimeout)
+		defer cancel()
+		if err := tlsConn.HandshakeContext(handshakeCtx); err != nil {
+			_ = conn.Close()
+			return nil, fmt.Errorf("tls handshake: %w", err)
+		}
+		conn = tlsConn
+	}
+	scheme := "http"
+	if ep.TLS {
+		scheme = "https"
+	}
+	host := ep.WSHost
+	if host == "" {
+		if ep.TLS {
+			host = ep.SNI
+		} else {
+			host = ep.address()
+		}
+	}
+	u := &url.URL{Scheme: scheme, Host: ep.address(), Path: ep.WSPath}
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	req := &http.Request{
+		Method: http.MethodGet,
+		URL:    u,
+		Host:   host,
+		Header: make(http.Header),
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	key := make([]byte, 16)
+	if _, err := rand.Read(key); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	req.Header.Set("Sec-WebSocket-Key", base64.StdEncoding.EncodeToString(key))
+	if err := req.Write(conn); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	reader := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(reader, req)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols ||
+		!strings.EqualFold(resp.Header.Get("Upgrade"), "websocket") ||
+		!strings.EqualFold(resp.Header.Get("Connection"), "upgrade") {
+		_ = conn.Close()
+		return nil, fmt.Errorf("httpupgrade: unexpected response %s", resp.Status)
+	}
+	return &bufferedConn{Conn: conn, reader: reader}, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *bufferedConn) Read(p []byte) (int, error) {
+	return c.reader.Read(p)
 }

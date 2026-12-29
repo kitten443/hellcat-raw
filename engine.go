@@ -57,7 +57,7 @@ func run(ctx context.Context, endpoints []*Endpoint, opts RunOptions) error {
 	}
 	clients := make([]proxyClient, 0, len(endpoints))
 	for _, ep := range endpoints {
-		proxy, err := newProxy(ep)
+		proxy, err := newProxy(ctx, ep)
 		if err != nil {
 			logf("skip %s %s:%d: %v", ep.Proto, ep.Server, ep.Port, err)
 			continue

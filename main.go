@@ -10,26 +10,27 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
 
-var version = "0.1.0"
+var version = "0.2.0"
 
 func main() {
 	log.SetFlags(0)
-	logf("hellcat-raw %s", version)
 
 	link := flag.String("url", "", "single proxy link (vless://, vmess://, trojan://, ss://)")
 	list := flag.String("list", "", "file with one proxy link per line ('-' reads stdin)")
-	proto := flag.String("proto", "vless", "legacy mode protocol: vless, vmess, trojan, ss")
+	proto := flag.String("proto", "vless", "legacy mode protocol: vless, vmess, trojan, ss, hysteria2, masque")
 	server := flag.String("server", "127.0.0.1", "legacy mode server address")
 	port := flag.Int("port", 443, "legacy mode server port")
 	uuidFlag := flag.String("uuid", "", "legacy mode VLESS/VMess UUID")
-	password := flag.String("password", "", "legacy mode Trojan/SS password")
+	username := flag.String("username", "", "legacy mode MASQUE username")
+	password := flag.String("password", "", "legacy mode Trojan/SS/Hysteria2/MASQUE password")
 	method := flag.String("method", "aes-256-gcm", "legacy mode Shadowsocks cipher")
-	mode := flag.String("mode", "tcp", "legacy mode transport: tcp or ws")
+	mode := flag.String("mode", "tcp", "legacy mode transport: tcp, ws or httpupgrade")
 	wsPath := flag.String("wspath", "/", "legacy mode WebSocket path")
 	useTLS := flag.Bool("tls", true, "legacy mode TLS/WSS")
 	sni := flag.String("sni", "", "TLS server name (default: server address)")
@@ -100,7 +101,7 @@ func main() {
 			}
 		}
 	} else {
-		ep, err := endpointFromFlags(*proto, *server, *port, *uuidFlag, *password, *method, *mode, *wsPath, *sni, *scy, *aid, *useTLS, *insecure, tlsSet)
+		ep, err := endpointFromFlags(*proto, *server, *port, *uuidFlag, *username, *password, *method, *mode, *wsPath, *sni, *scy, *aid, *useTLS, *insecure, tlsSet)
 		if err != nil {
 			logf("%v", err)
 			os.Exit(2)
@@ -133,12 +134,12 @@ func main() {
 	}
 }
 
-func endpointFromFlags(proto, server string, port int, uuidFlag, password, method, mode, wsPath, sni, scy string, aid int, useTLS, insecure, tlsSet bool) (*Endpoint, error) {
+func endpointFromFlags(proto, server string, port int, uuidFlag, username, password, method, mode, wsPath, sni, scy string, aid int, useTLS, insecure, tlsSet bool) (*Endpoint, error) {
 	proto = strings.ToLower(strings.TrimSpace(proto))
 	switch proto {
-	case "vless", "vmess", "trojan", "ss":
+	case "vless", "vmess", "trojan", "ss", "hysteria2", "masque":
 	default:
-		return nil, fmt.Errorf("protocol %q is not implemented yet (use vless, vmess, trojan or ss)", proto)
+		return nil, fmt.Errorf("protocol %q is not implemented yet (use vless, vmess, trojan, ss, hysteria2 or masque)", proto)
 	}
 	if err := validateHost(server); err != nil {
 		return nil, err
@@ -147,8 +148,8 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, password, metho
 		return nil, fmt.Errorf("invalid port %d", port)
 	}
 	mode = normalizeMode(mode)
-	if mode != "tcp" && mode != "ws" {
-		return nil, fmt.Errorf("transport %q is not supported (use tcp or ws)", mode)
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
+		return nil, fmt.Errorf("transport %q is not supported (use tcp, ws or httpupgrade)", mode)
 	}
 	if wsPath == "" {
 		wsPath = "/"
@@ -166,6 +167,7 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, password, metho
 		Mode:     mode,
 		WSPath:   wsPath,
 		UUID:     strings.TrimSpace(uuidFlag),
+		Username: strings.TrimSpace(username),
 		Password: password,
 		Method:   strings.TrimSpace(method),
 		Security: strings.TrimSpace(scy),
@@ -174,11 +176,25 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, password, metho
 	if proto == "ss" && !tlsSet {
 		ep.TLS = false
 	}
+	if proto == "hysteria2" || proto == "masque" {
+		ep.TLS = true
+	}
 	if ep.Security == "" {
 		ep.Security = "auto"
 	}
 	if ep.Method == "" {
 		ep.Method = "aes-256-gcm"
+	}
+	if proto == "masque" {
+		ep.Authority = func() string {
+			if port != 443 {
+				return net.JoinHostPort(sni, strconv.Itoa(port))
+			}
+			return sni
+		}()
+		ep.Path = defaultMasquePath
+		ep.RemoteDNS = append([]string(nil), defaultMasqueDNS...)
+		ep.MTU = 1280
 	}
 	switch proto {
 	case "vless", "vmess":
@@ -190,9 +206,13 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, password, metho
 				return nil, fmt.Errorf("vless: %w", err)
 			}
 		}
-	case "trojan", "ss":
+	case "trojan", "ss", "hysteria2":
 		if ep.Password == "" {
 			return nil, fmt.Errorf("%s: -password is required for a valid handshake", proto)
+		}
+	case "masque":
+		if ep.Username == "" || ep.Password == "" {
+			return nil, fmt.Errorf("masque: -username and -password are required for a valid handshake")
 		}
 	}
 	return ep, nil

@@ -80,6 +80,42 @@ func TestBuildTrojanRequest(t *testing.T) {
 	}
 }
 
+func TestParseVLESSHTTPUpgradeLink(t *testing.T) {
+	ep, err := parseLink("vless://" + testUUID + "@example.com:443?type=httpupgrade&security=tls&path=%2Fup&sni=example.com#up")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Mode != "httpupgrade" || ep.WSPath != "/up" || !ep.TLS {
+		t.Fatalf("unexpected endpoint: %+v", ep)
+	}
+}
+
+func TestParseHysteria2Link(t *testing.T) {
+	ep, err := parseLink("hysteria2://secret@example.com:8443?security=tls&sni=edge.example.com&obfs=salamander&obfs-password=psk&insecure=1#hy2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Proto != "hysteria2" || ep.Server != "example.com" || ep.Port != 8443 || ep.Password != "secret" || ep.SNI != "edge.example.com" || ep.Obfs != "salamander" || ep.ObfsPassword != "psk" || !ep.Insecure {
+		t.Fatalf("unexpected endpoint: %+v", ep)
+	}
+}
+
+func TestParseMasqueLink(t *testing.T) {
+	ep, err := parseLink("masque://user:pass@example.com:443?alpn=h3&sni=edge.example.com&remoteDNS=1.1.1.1,2606:4700:4700::1111&mtu=1400#m")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Proto != "masque" || ep.Server != "example.com" || ep.Port != 443 || ep.Username != "user" || ep.Password != "pass" || ep.SNI != "edge.example.com" || ep.Authority != "edge.example.com" || ep.Path != defaultMasquePath || ep.MTU != 1400 {
+		t.Fatalf("unexpected endpoint: %+v", ep)
+	}
+	if len(ep.RemoteDNS) != 2 || ep.RemoteDNS[0] != "1.1.1.1" || ep.RemoteDNS[1] != "2606:4700:4700::1111" {
+		t.Fatalf("unexpected remoteDNS: %+v", ep.RemoteDNS)
+	}
+	if _, err := parseLink("masque://example.com:443"); err == nil {
+		t.Fatal("expected an auth error")
+	}
+}
+
 func TestNormalizeTarget(t *testing.T) {
 	cases := map[string]string{
 		"example.com:443":       "https://example.com:443",

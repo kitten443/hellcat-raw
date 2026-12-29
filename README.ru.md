@@ -11,14 +11,17 @@
 
 | Протокол | Транспорты | Примечания |
 |---|---|---|
-| VLESS | TCP, WebSocket, TLS | Пока без REALITY, Vision flow и VLESS Encryption |
-| VMess | TCP, WebSocket, TLS | AEAD, `alterId` опционально, шифры `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none` |
-| Trojan | TCP, WebSocket, TLS | SHA-224 пароль + команда + адрес/порт + CRLF |
+| VLESS | TCP, WebSocket, HTTPUpgrade, TLS | Пока без REALITY, Vision flow и VLESS Encryption |
+| VMess | TCP, WebSocket, HTTPUpgrade, TLS | AEAD, `alterId` опционально, шифры `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none` |
+| Trojan | TCP, WebSocket, HTTPUpgrade, TLS | SHA-224 пароль + команда + адрес/порт + CRLF |
 | Shadowsocks | TCP | AEAD и Shadowsocks 2022; SIP003-плагины не поддерживаются |
+| Hysteria2 | QUIC/UDP | TLS, auth, опционально `obfs=salamander`; из `mport` берётся первый порт |
+| MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic, `remoteDNS`; только HTTP/3, без WARP/HTTP2 |
 
-Пока не реализованы: Hysteria2, MASQUE, REALITY, XHTTP, XDRIVE, gRPC,
-HTTPUpgrade, mKCP, UDP и TUIC. Для них нужен QUIC/HTTP3/user-space IP-стек или
-Xray-специфичные транспорты — это следующие этапы проекта.
+Пока не реализованы: REALITY, XHTTP, XDRIVE, gRPC, mKCP, TUIC, WireGuard, UDP и
+MASQUE поверх HTTP/2 или WARP. Для них нужен
+Xray-специфичный транспорт или дополнительный networking-стек — это следующие
+этапы проекта.
 
 Режимы `syn` / `ack` / `flood` из старого Hellcat-v2 сознательно не перенесены:
 это был невалидный трафик. Здесь только валидные хендшейки. «Жёсткость»
@@ -57,7 +60,19 @@ go build -o hellcat-raw .
 # Shadowsocks (SIP002 или legacy base64)
 ./hellcat-raw -url 'ss://BASE64_METHOD_PASSWORD@example.com:8388' \
   -clients 100 -duration 30s
+
+# Hysteria2 (QUIC)
+./hellcat-raw -url 'hysteria2://AUTH@example.com:443?sni=example.com&insecure=1#hy2' \
+  -clients 100 -duration 30s
+
+# MASQUE CONNECT-IP поверх HTTP/3
+./hellcat-raw -url 'masque://USER:PASS@example.com:443?alpn=h3&sni=example.com&insecure=1' \
+  -clients 100 -duration 30s -target https://example.com/
 ```
+
+Для MASQUE цель должна быть доступна со стороны **сервера** туннеля. Адрес
+`127.0.0.1` локален для клиента и в туннель не попадёт; используйте публичный
+или LAN-адрес сервера.
 
 ### Несколько ссылок
 
@@ -83,6 +98,12 @@ go build -o hellcat-raw .
 
 ./hellcat-raw -proto ss -server example.com -port 8388 \
   -method aes-256-gcm -password PASSWORD -clients 100 -duration 30s
+
+./hellcat-raw -proto hysteria2 -server example.com -port 443 \
+  -password AUTH -sni example.com -clients 100 -duration 30s
+
+./hellcat-raw -proto masque -server example.com -port 443 \
+  -username USER -password PASS -sni example.com -clients 100 -duration 30s
 ```
 
 Для VLESS/VMess нужен UUID, совпадающий с сервером. Для Trojan/Shadowsocks —
@@ -95,13 +116,14 @@ go build -o hellcat-raw .
 |---|---|---|
 | `-url` | — | Одна ссылка. |
 | `-list` | — | Файл со ссылками (`-` = stdin). |
-| `-proto` | `vless` | Legacy-режим: `vless`, `vmess`, `trojan`, `ss`. |
+| `-proto` | `vless` | Legacy-режим: `vless`, `vmess`, `trojan`, `ss`, `hysteria2`, `masque`. |
 | `-server` | `127.0.0.1` | Сервер в legacy-режиме. |
 | `-port` | `443` | Порт в legacy-режиме. |
 | `-uuid` | — | UUID для VLESS/VMess. |
-| `-password` | — | Пароль для Trojan/Shadowsocks. |
+| `-username` | — | Логин MASQUE в legacy-режиме. |
+| `-password` | — | Пароль для Trojan/Shadowsocks/Hysteria2/MASQUE. |
 | `-method` | `aes-256-gcm` | Шифр Shadowsocks. |
-| `-mode` | `tcp` | Транспорт: `tcp` или `ws`. |
+| `-mode` | `tcp` | Транспорт: `tcp`, `ws` или `httpupgrade`. |
 | `-wspath` | `/` | Путь WebSocket. |
 | `-tls` | `true` | TLS/WSS в legacy-режиме. |
 | `-sni` | server | TLS SNI. |
@@ -118,15 +140,18 @@ go build -o hellcat-raw .
 ## Как это работает
 
 1. Ссылка или набор legacy-флагов разбирается в небольшой `Endpoint`.
-2. Открывается транспортное соединение с прокси: TCP, TLS, WS или WSS.
-   WebSocket использует точный `-wspath`/`path` без случайного суффикса.
+2. Открывается транспортное соединение с прокси: TCP, TLS, WS/WSS или HTTPUpgrade.
+   WebSocket/HTTPUpgrade используют точный `-wspath`/`path` без случайного суффикса.
 3. Пишется хендшейк протокола для выбранной цели. VLESS/Trojan используют
    собственный протокольный фрейминг; VMess — AEAD-клиент
    [yuhaiin](https://github.com/Asutorufa/yuhaiin), Shadowsocks —
    [go-shadowsocks2](https://github.com/go-gost/go-shadowsocks2).
 4. `http.Client` с кастомным `DialContext` шлёт HTTP(S)-GET через прокси.
    TLS до цели, редиректы, таймауты и keep-alive — на стандартной библиотеке.
-5. Воркеры используют общий rate-лимитер (если `-rate > 0`) и печатают
+5. Hysteria2 обслуживается независимым Hysteria-клиентом; MASQUE —
+   `quic-go`, `connect-ip-go` и WireGuard netstack. Один CONNECT-IP-туннель
+   используется на одну ссылку, как обычный outbound.
+6. Воркеры используют общий rate-лимитер (если `-rate > 0`) и печатают
    статистику успехов, ошибок, байт и RPS.
 
 Это реальный клиентский поток, а не подделка пакетов и не SYN/ACK-flood.
@@ -139,7 +164,7 @@ go test ./...
 
 Unit-тесты покрывают разбор ссылок, UUID и байты VLESS/Trojan-хендшейков.
 Интеграционные проверки вручную: локальные Xray 26.12.22 VLESS/Trojan/VMess/
-Shadowsocks-серверы, TCP/WebSocket/TLS и HTTPS-цель.
+Shadowsocks/Hysteria2/MASQUE-серверы, TCP/WebSocket/TLS/QUIC/HTTP3 и HTTPS-цель.
 
 ## Лицензия
 
