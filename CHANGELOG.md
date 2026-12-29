@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0] — 2026-12-29
+
+- gRPC transport for VLESS/VMess/Trojan (`type=grpc`, `serviceName`,
+  `authority`); h2c and TLS/h2, legacy `-mode grpc -service`.
+- Works through `-proxy` chains.
+- Parser tests and docs.
+
 ## [0.3.0] — 2026-12-29
 
 - Direct SOCKS5/SOCKS5h, SOCKS4/4a, HTTP and HTTPS proxy endpoints

@@ -40,6 +40,13 @@ func newProxy(ctx context.Context, ep *Endpoint) (Proxy, error) {
 	if len(ep.Upstreams) > 0 && (ep.Proto == "hysteria2" || ep.Proto == "masque") {
 		return nil, fmt.Errorf("%s uses UDP/QUIC and cannot be chained through TCP proxy -proxy", ep.Proto)
 	}
+	if ep.Mode == "grpc" {
+		gt, err := newGRPCTransport(ep)
+		if err != nil {
+			return nil, fmt.Errorf("grpc: %w", err)
+		}
+		ep.grpc = gt
+	}
 	p := &endpointProxy{ep: ep}
 	switch ep.Proto {
 	case "vless":
@@ -175,6 +182,9 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 }
 
 func (p *endpointProxy) Close() error {
+	if p.ep.grpc != nil {
+		p.ep.grpc.close()
+	}
 	if p.hysteria != nil {
 		return p.hysteria.Close()
 	}

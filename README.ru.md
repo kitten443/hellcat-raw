@@ -11,16 +11,16 @@
 
 | Протокол | Транспорты | Примечания |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, TLS | Пока без REALITY, Vision flow и VLESS Encryption |
-| VMess | TCP, WebSocket, HTTPUpgrade, TLS | AEAD, `alterId` опционально, шифры `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none` |
-| Trojan | TCP, WebSocket, HTTPUpgrade, TLS | SHA-224 пароль + команда + адрес/порт + CRLF |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | Пока без REALITY, Vision flow и VLESS Encryption |
+| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | AEAD, `alterId` опционально, шифры `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none` |
+| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | SHA-224 пароль + команда + адрес/порт + CRLF |
 | Shadowsocks | TCP | AEAD и Shadowsocks 2022; SIP003-плагины не поддерживаются |
 | Hysteria2 | QUIC/UDP | TLS, auth, опционально `obfs=salamander`; из `mport` берётся первый порт |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic, `remoteDNS`; только HTTP/3, без WARP/HTTP2 |
 | Прямые прокси | TCP | SOCKS5/5h, SOCKS4/4a, HTTP и HTTPS как endpoint; логин/пароль |
 | Цепочка прокси | TCP | `-proxy`/`-proxy-file`: SOCKS5/4/HTTP/HTTPS перед endpoint |
 
-Пока не реализованы: REALITY, XHTTP, XDRIVE, gRPC, mKCP, TUIC, WireGuard, UDP и
+Пока не реализованы: REALITY, XHTTP, XDRIVE, mKCP, TUIC, WireGuard, UDP и
 MASQUE поверх HTTP/2 или WARP. Для них нужен
 Xray-специфичный транспорт или дополнительный networking-стек — это следующие
 этапы проекта.
@@ -72,6 +72,12 @@ go build -o hellcat-raw .
 # MASQUE CONNECT-IP поверх HTTP/3
 ./hellcat-raw -url 'masque://USER:PASS@example.com:443?alpn=h3&sni=example.com&insecure=1' \
   -clients 100 -duration 30s -target https://example.com/
+
+# VLESS поверх gRPC (TLS)
+./hellcat-raw -url 'vless://UUID@example.com:443?type=grpc&security=tls&serviceName=mygrpc&sni=example.com#grpc' \
+  -clients 100 -duration 30s
+
+# В VMess gRPC поле path из JSON используется как service name.
 ```
 
 Для MASQUE цель должна быть доступна со стороны **сервера** туннеля. Адрес
@@ -167,6 +173,9 @@ Shadowsocks, прямые прокси). Hysteria2 и MASQUE использую�
 
 ./hellcat-raw -proto masque -server example.com -port 443 \
   -username USER -password PASS -sni example.com -clients 100 -duration 30s
+
+./hellcat-raw -proto vless -server example.com -port 443 -uuid UUID \
+  -mode grpc -service mygrpc -clients 100 -duration 30s
 ```
 
 Через upstream-прокси:
@@ -196,7 +205,8 @@ Shadowsocks, прямые прокси). Hysteria2 и MASQUE использую�
 | `-username` | — | Логин MASQUE в legacy-режиме. |
 | `-password` | — | Пароль для Trojan/Shadowsocks/Hysteria2/MASQUE. |
 | `-method` | `aes-256-gcm` | Шифр Shadowsocks. |
-| `-mode` | `tcp` | Транспорт: `tcp`, `ws` или `httpupgrade`. |
+| `-mode` | `tcp` | Транспорт: `tcp`, `ws`, `httpupgrade` или `grpc`. |
+| `-service` | `GunService` | gRPC service name в legacy-режиме. |
 | `-wspath` | `/` | Путь WebSocket. |
 | `-tls` | `true` | TLS/WSS в legacy-режиме. |
 | `-sni` | server | TLS SNI. |
@@ -213,9 +223,10 @@ Shadowsocks, прямые прокси). Hysteria2 и MASQUE использую�
 ## Как это работает
 
 1. Ссылка или набор legacy-флагов разбирается в небольшой `Endpoint`.
-2. Открывается транспортное соединение с прокси: TCP, TLS, WS/WSS или
-   HTTPUpgrade, опционально через цепочку `-proxy`. WebSocket/HTTPUpgrade
-   используют точный `-wspath`/`path` без случайного суффикса.
+2. Открывается транспортное соединение с прокси: TCP, TLS, WS/WSS,
+   HTTPUpgrade или gRPC, опционально через цепочку `-proxy`.
+   WebSocket/HTTPUpgrade используют точный `-wspath`/`path` без случайного
+   суффикса. gRPC открывает HTTP/2-поток `/serviceName/Tun` (TLS/h2 или h2c).
 3. Пишется хендшейк протокола для выбранной цели. VLESS/Trojan используют
    собственный протокольный фрейминг; VMess — AEAD-клиент
    [yuhaiin](https://github.com/Asutorufa/yuhaiin), Shadowsocks —
@@ -240,7 +251,8 @@ go test ./...
 
 Unit-тесты покрывают разбор ссылок, UUID и байты VLESS/Trojan-хендшейков.
 Интеграционные проверки вручную: локальные Xray 26.12.22 VLESS/Trojan/VMess/
-Shadowsocks/Hysteria2/MASQUE-серверы, TCP/WebSocket/TLS/QUIC/HTTP3 и HTTPS-цель.
+Shadowsocks/Hysteria2/MASQUE-серверы, TCP/WebSocket/HTTPUpgrade/gRPC/TLS/QUIC/HTTP3
+и HTTPS-цель.
 
 ## Лицензия
 

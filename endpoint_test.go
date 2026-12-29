@@ -90,6 +90,23 @@ func TestParseVLESSHTTPUpgradeLink(t *testing.T) {
 	}
 }
 
+func TestParseVLESSGRPCLink(t *testing.T) {
+	ep, err := parseLink("vless://" + testUUID + "@example.com:443?type=grpc&security=tls&serviceName=mygrpc&authority=grpc.example.com&sni=example.com#g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.Mode != "grpc" || ep.ServiceName != "mygrpc" || ep.Authority != "grpc.example.com" || !ep.TLS {
+		t.Fatalf("unexpected endpoint: %+v", ep)
+	}
+	ep, err = parseLink("vless://" + testUUID + "@example.com:443?type=grpc&security=none#g")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ep.ServiceName != "GunService" {
+		t.Fatalf("unexpected default service name: %q", ep.ServiceName)
+	}
+}
+
 func TestParseHysteria2Link(t *testing.T) {
 	ep, err := parseLink("hysteria2://secret@example.com:8443?security=tls&sni=edge.example.com&obfs=salamander&obfs-password=psk&insecure=1#hy2")
 	if err != nil {

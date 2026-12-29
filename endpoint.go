@@ -40,6 +40,8 @@ type Endpoint struct {
 	MTU          int
 	Proxy        *ProxySpec  // direct SOCKS/HTTP outbound (no VLESS/Trojan/etc.)
 	Upstreams    []ProxySpec // optional TCP proxy chain to reach this endpoint
+	ServiceName  string      // gRPC service name
+	grpc         *grpcTransport
 }
 
 func (e *Endpoint) address() string {
@@ -104,7 +106,7 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
 		return nil, fmt.Errorf("vless: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -135,18 +137,29 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 	if path == "" {
 		path = "/"
 	}
+	serviceName := ""
+	authority := ""
+	if mode == "grpc" {
+		serviceName = queryValue(q, "serviceName", "service")
+		if serviceName == "" {
+			serviceName = "GunService"
+		}
+		authority = queryValue(q, "authority", "host")
+	}
 	return &Endpoint{
-		Proto:    "vless",
-		Server:   host,
-		Port:     port,
-		TLS:      useTLS,
-		Insecure: boolValue(q, "allowInsecure", "insecure"),
-		SNI:      sni,
-		Mode:     mode,
-		WSPath:   path,
-		WSHost:   queryValue(q, "host"),
-		UUID:     uuid,
-		Flow:     q.Get("flow"),
+		Proto:       "vless",
+		Server:      host,
+		Port:        port,
+		TLS:         useTLS,
+		Insecure:    boolValue(q, "allowInsecure", "insecure"),
+		SNI:         sni,
+		Mode:        mode,
+		WSPath:      path,
+		WSHost:      queryValue(q, "host"),
+		UUID:        uuid,
+		Flow:        q.Get("flow"),
+		ServiceName: serviceName,
+		Authority:   authority,
 	}, nil
 }
 
@@ -181,7 +194,7 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
 		return nil, fmt.Errorf("trojan: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -209,17 +222,28 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 	if path == "" {
 		path = "/"
 	}
+	serviceName := ""
+	authority := ""
+	if mode == "grpc" {
+		serviceName = queryValue(q, "serviceName", "service")
+		if serviceName == "" {
+			serviceName = "GunService"
+		}
+		authority = queryValue(q, "authority", "host")
+	}
 	return &Endpoint{
-		Proto:    "trojan",
-		Server:   host,
-		Port:     port,
-		TLS:      useTLS,
-		Insecure: boolValue(q, "allowInsecure", "insecure"),
-		SNI:      sni,
-		Mode:     mode,
-		WSPath:   path,
-		WSHost:   queryValue(q, "host"),
-		Password: password,
+		Proto:       "trojan",
+		Server:      host,
+		Port:        port,
+		TLS:         useTLS,
+		Insecure:    boolValue(q, "allowInsecure", "insecure"),
+		SNI:         sni,
+		Mode:        mode,
+		WSPath:      path,
+		WSHost:      queryValue(q, "host"),
+		Password:    password,
+		ServiceName: serviceName,
+		Authority:   authority,
 	}, nil
 }
 
@@ -288,7 +312,7 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
 		return nil, fmt.Errorf("vmess: transport %q is not implemented yet", mode)
 	}
 	useTLS := strings.EqualFold(strings.TrimSpace(v.TLS), "tls")
@@ -304,19 +328,30 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 	if security == "" {
 		security = "auto"
 	}
+	serviceName := ""
+	authority := ""
+	if mode == "grpc" {
+		serviceName = strings.TrimSpace(v.Path)
+		if serviceName == "" {
+			serviceName = "GunService"
+		}
+		authority = strings.TrimSpace(v.Host)
+	}
 	return &Endpoint{
-		Proto:    "vmess",
-		Name:     v.Ps,
-		Server:   strings.TrimSpace(v.Add),
-		Port:     port,
-		TLS:      useTLS,
-		SNI:      sni,
-		Mode:     mode,
-		WSPath:   path,
-		WSHost:   strings.TrimSpace(v.Host),
-		UUID:     strings.TrimSpace(v.ID),
-		Security: security,
-		AlterID:  int(v.Aid),
+		Proto:       "vmess",
+		Name:        v.Ps,
+		Server:      strings.TrimSpace(v.Add),
+		Port:        port,
+		TLS:         useTLS,
+		SNI:         sni,
+		Mode:        mode,
+		WSPath:      path,
+		WSHost:      strings.TrimSpace(v.Host),
+		UUID:        strings.TrimSpace(v.ID),
+		Security:    security,
+		AlterID:     int(v.Aid),
+		ServiceName: serviceName,
+		Authority:   authority,
 	}, nil
 }
 
@@ -345,7 +380,7 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 	if mode == "" {
 		mode = "tcp"
 	}
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
 		return nil, fmt.Errorf("vmess: transport %q is not implemented yet", mode)
 	}
 	security := strings.ToLower(queryValue(q, "security"))
@@ -366,18 +401,32 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 		scy = "auto"
 	}
 	aid, _ := strconv.Atoi(queryValue(q, "aid", "alterId"))
+	serviceName := ""
+	authority := ""
+	if mode == "grpc" {
+		serviceName = queryValue(q, "serviceName", "service")
+		if serviceName == "" {
+			serviceName = path
+		}
+		if serviceName == "" {
+			serviceName = "GunService"
+		}
+		authority = queryValue(q, "authority", "host")
+	}
 	return &Endpoint{
-		Proto:    "vmess",
-		Server:   host,
-		Port:     port,
-		TLS:      useTLS,
-		SNI:      sni,
-		Mode:     mode,
-		WSPath:   path,
-		WSHost:   queryValue(q, "host"),
-		UUID:     uuid,
-		Security: scy,
-		AlterID:  aid,
+		Proto:       "vmess",
+		Server:      host,
+		Port:        port,
+		TLS:         useTLS,
+		SNI:         sni,
+		Mode:        mode,
+		WSPath:      path,
+		WSHost:      queryValue(q, "host"),
+		UUID:        uuid,
+		Security:    scy,
+		AlterID:     aid,
+		ServiceName: serviceName,
+		Authority:   authority,
 	}, nil
 }
 
@@ -550,6 +599,8 @@ func normalizeMode(raw string) string {
 		return "ws"
 	case "httpupgrade":
 		return "httpupgrade"
+	case "grpc":
+		return "grpc"
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}

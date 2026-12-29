@@ -11,16 +11,16 @@ Use it only on infrastructure you own or are explicitly allowed to test.
 
 | Protocol | Transports | Notes |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, TLS | No REALITY, Vision flow or VLESS Encryption yet |
-| VMess | TCP, WebSocket, HTTPUpgrade, TLS | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none` |
-| Trojan | TCP, WebSocket, HTTPUpgrade, TLS | SHA-224 password hash + command + address/port + CRLF |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | No REALITY, Vision flow or VLESS Encryption yet |
+| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none` |
+| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, TLS | SHA-224 password hash + command + address/port + CRLF |
 | Shadowsocks | TCP | AEAD and Shadowsocks 2022 ciphers; SIP003 plugins are not supported |
 | Hysteria2 | QUIC/UDP | TLS, auth, optional `obfs=salamander`; `mport` uses its first port |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic auth, `remoteDNS`; HTTP/3 only, no WARP/HTTP2 |
 | Direct proxy outbounds | TCP | SOCKS5/5h, SOCKS4/4a, HTTP and HTTPS proxies as the endpoint; user/password auth |
 | Upstream proxy chain | TCP | `-proxy`/`-proxy-file`: chain SOCKS5/4/HTTP/HTTPS before the endpoint |
 
-Not implemented yet: REALITY, XHTTP, XDRIVE, gRPC, mKCP, TUIC, WireGuard, UDP and
+Not implemented yet: REALITY, XHTTP, XDRIVE, mKCP, TUIC, WireGuard, UDP and
 MASQUE over HTTP/2 or WARP. Those need Xray-specific
 transports or more networking stack work; they are the next stages of this
 project.
@@ -72,6 +72,12 @@ go build -o hellcat-raw .
 # MASQUE CONNECT-IP over HTTP/3
 ./hellcat-raw -url 'masque://USER:PASS@example.com:443?alpn=h3&sni=example.com&insecure=1' \
   -clients 100 -duration 30s -target https://example.com/
+
+# VLESS over gRPC (TLS)
+./hellcat-raw -url 'vless://UUID@example.com:443?type=grpc&security=tls&serviceName=mygrpc&sni=example.com#grpc' \
+  -clients 100 -duration 30s
+
+# VMess gRPC uses the classic JSON path field as the service name.
 ```
 
 For MASQUE, use a target address that is reachable from the **server** side of
@@ -168,6 +174,9 @@ bypass access controls you are not allowed to test.
 
 ./hellcat-raw -proto masque -server example.com -port 443 \
   -username USER -password PASS -sni example.com -clients 100 -duration 30s
+
+./hellcat-raw -proto vless -server example.com -port 443 -uuid UUID \
+  -mode grpc -service mygrpc -clients 100 -duration 30s
 ```
 
 For an endpoint reached through an upstream proxy:
@@ -197,7 +206,8 @@ are not generated.
 | `-username` | — | Legacy mode MASQUE username. |
 | `-password` | — | Legacy mode Trojan/Shadowsocks/Hysteria2/MASQUE password. |
 | `-method` | `aes-256-gcm` | Legacy mode Shadowsocks cipher. |
-| `-mode` | `tcp` | Transport: `tcp`, `ws` or `httpupgrade`. |
+| `-mode` | `tcp` | Transport: `tcp`, `ws`, `httpupgrade` or `grpc`. |
+| `-service` | `GunService` | Legacy mode gRPC service name. |
 | `-wspath` | `/` | WebSocket path. |
 | `-tls` | `true` | Use TLS/WSS in legacy mode. |
 | `-sni` | server | TLS SNI. |
@@ -214,9 +224,10 @@ are not generated.
 ## How it works
 
 1. A link or legacy flag set is parsed into a small `Endpoint`.
-2. A transport connection is opened to the proxy server: plain TCP, TLS, WS/WSS
-   or HTTPUpgrade, optionally through the `-proxy` chain. WebSocket and
-   HTTPUpgrade use the exact configured path (no random suffix).
+2. A transport connection is opened to the proxy server: plain TCP, TLS, WS/WSS,
+   HTTPUpgrade or gRPC, optionally through the `-proxy` chain. WebSocket and
+   HTTPUpgrade use the exact configured path (no random suffix). gRPC opens a
+   `/serviceName/Tun` HTTP/2 stream (TLS/h2 or h2c).
 3. The protocol handshake is written for the requested target. VLESS/Trojan use
    the raw protocol framing; VMess uses the AEAD client from
    [`metacubex`-compatible yuhaiin VMess](https://github.com/Asutorufa/yuhaiin)
@@ -243,8 +254,8 @@ go test ./...
 Unit tests cover link parsing, UUID parsing and VLESS/Trojan handshake bytes.
 The repository does not start an Xray server in tests; integration checks were
 run manually against local Xray 26.12.22 VLESS/Trojan/VMess/Shadowsocks/
-Hysteria2/MASQUE servers for TCP, WebSocket, TLS, QUIC and HTTP/3, including an
-HTTPS target.
+Hysteria2/MASQUE servers for TCP, WebSocket, HTTPUpgrade, gRPC, TLS, QUIC and
+HTTP/3, including an HTTPS target.
 
 ## License
 

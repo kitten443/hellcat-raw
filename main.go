@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-var version = "0.3.0"
+var version = "0.4.0"
 
 func main() {
 	log.SetFlags(0)
@@ -33,7 +33,8 @@ func main() {
 	username := flag.String("username", "", "legacy mode MASQUE username")
 	password := flag.String("password", "", "legacy mode Trojan/SS/Hysteria2/MASQUE password")
 	method := flag.String("method", "aes-256-gcm", "legacy mode Shadowsocks cipher")
-	mode := flag.String("mode", "tcp", "legacy mode transport: tcp, ws or httpupgrade")
+	mode := flag.String("mode", "tcp", "legacy mode transport: tcp, ws, httpupgrade or grpc")
+	service := flag.String("service", "GunService", "legacy mode gRPC service name")
 	wsPath := flag.String("wspath", "/", "legacy mode WebSocket path")
 	useTLS := flag.Bool("tls", true, "legacy mode TLS/WSS")
 	sni := flag.String("sni", "", "TLS server name (default: server address)")
@@ -104,7 +105,7 @@ func main() {
 			}
 		}
 	} else {
-		ep, err := endpointFromFlags(*proto, *server, *port, *uuidFlag, *username, *password, *method, *mode, *wsPath, *sni, *scy, *aid, *useTLS, *insecure, tlsSet)
+		ep, err := endpointFromFlags(*proto, *server, *port, *uuidFlag, *username, *password, *method, *mode, *wsPath, *sni, *scy, *service, *aid, *useTLS, *insecure, tlsSet)
 		if err != nil {
 			logf("%v", err)
 			os.Exit(2)
@@ -150,7 +151,7 @@ func main() {
 	}
 }
 
-func endpointFromFlags(proto, server string, port int, uuidFlag, username, password, method, mode, wsPath, sni, scy string, aid int, useTLS, insecure, tlsSet bool) (*Endpoint, error) {
+func endpointFromFlags(proto, server string, port int, uuidFlag, username, password, method, mode, wsPath, sni, scy, service string, aid int, useTLS, insecure, tlsSet bool) (*Endpoint, error) {
 	proto = strings.ToLower(strings.TrimSpace(proto))
 	switch proto {
 	case "vless", "vmess", "trojan", "ss", "hysteria2", "masque":
@@ -164,8 +165,8 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, username, passw
 		return nil, fmt.Errorf("invalid port %d", port)
 	}
 	mode = normalizeMode(mode)
-	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" {
-		return nil, fmt.Errorf("transport %q is not supported (use tcp, ws or httpupgrade)", mode)
+	if mode != "tcp" && mode != "ws" && mode != "httpupgrade" && mode != "grpc" {
+		return nil, fmt.Errorf("transport %q is not supported (use tcp, ws, httpupgrade or grpc)", mode)
 	}
 	if wsPath == "" {
 		wsPath = "/"
@@ -174,20 +175,21 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, username, passw
 		sni = server
 	}
 	ep := &Endpoint{
-		Proto:    proto,
-		Server:   server,
-		Port:     port,
-		TLS:      useTLS,
-		Insecure: insecure,
-		SNI:      sni,
-		Mode:     mode,
-		WSPath:   wsPath,
-		UUID:     strings.TrimSpace(uuidFlag),
-		Username: strings.TrimSpace(username),
-		Password: password,
-		Method:   strings.TrimSpace(method),
-		Security: strings.TrimSpace(scy),
-		AlterID:  aid,
+		Proto:       proto,
+		Server:      server,
+		Port:        port,
+		TLS:         useTLS,
+		Insecure:    insecure,
+		SNI:         sni,
+		Mode:        mode,
+		WSPath:      wsPath,
+		UUID:        strings.TrimSpace(uuidFlag),
+		Username:    strings.TrimSpace(username),
+		Password:    password,
+		Method:      strings.TrimSpace(method),
+		Security:    strings.TrimSpace(scy),
+		AlterID:     aid,
+		ServiceName: strings.TrimSpace(service),
 	}
 	if proto == "ss" && !tlsSet {
 		ep.TLS = false
@@ -200,6 +202,9 @@ func endpointFromFlags(proto, server string, port int, uuidFlag, username, passw
 	}
 	if ep.Method == "" {
 		ep.Method = "aes-256-gcm"
+	}
+	if ep.ServiceName == "" {
+		ep.ServiceName = "GunService"
 	}
 	if proto == "masque" {
 		ep.Authority = func() string {
