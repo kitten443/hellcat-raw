@@ -40,6 +40,11 @@ func newProxy(ctx context.Context, ep *Endpoint) (Proxy, error) {
 	if len(ep.Upstreams) > 0 && (ep.Proto == "hysteria2" || ep.Proto == "masque") {
 		return nil, fmt.Errorf("%s uses UDP/QUIC and cannot be chained through TCP proxy -proxy", ep.Proto)
 	}
+	if ep.Mode == "xhttp" {
+		if err := ep.initXHTTPPools(); err != nil {
+			return nil, err
+		}
+	}
 	if ep.Mode == "grpc" {
 		gt, err := newGRPCTransport(ep)
 		if err != nil {
@@ -186,6 +191,12 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 }
 
 func (p *endpointProxy) Close() error {
+	if p.ep.xhttpUploadPool != nil {
+		p.ep.xhttpUploadPool.close()
+	}
+	if p.ep.xhttpDownloadPool != nil {
+		p.ep.xhttpDownloadPool.close()
+	}
 	if p.ep.grpc != nil {
 		p.ep.grpc.close()
 	}

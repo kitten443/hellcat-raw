@@ -9,9 +9,8 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -22,6 +21,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/quic-go/quic-go"
+	"github.com/quic-go/quic-go/http3"
 	"golang.org/x/net/http2"
 )
 
@@ -36,22 +37,39 @@ type xhttpConn struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	client *http.Client
-	closer func()
+	uploadClient    *http.Client
+	downloadClient  *http.Client
+	uploadCarrier   *xhttpCarrier
+	downloadCarrier *xhttpCarrier
+	uploadPool      *xhttpPool
+	downloadPool    *xhttpPool
+	sameCarrier     bool
 
-	mode       string
-	uploadPipe *io.PipeWriter
-	readPipe   *io.PipeReader
+	mode         string
+	cfg          *XHTTPConfig
+	downloadCfg  *XHTTPConfig
+	uploadBase   *url.URL
+	downloadBase *url.URL
+	sessionID    string
 
-	upCh   chan []byte
-	psBase *url.URL
-	seq    int64
+	uploadPipe     *io.PipeWriter
+	readPipe       *io.PipeReader
+	downloadWriter *io.PipeWriter
+
+	upCh chan []byte
+	seq  int64
+
 	mu     sync.Mutex
 	closed bool
 }
 
 func dialXHTTP(ctx context.Context, ep *Endpoint) (net.Conn, error) {
-	mode := ep.XHTTPMode
+	cfg := ep.XHTTP
+	if cfg == nil {
+		cfg = buildXHTTPConfigDefaults(ep)
+		ep.XHTTP = cfg
+	}
+	mode := cfg.Mode
 	if mode == "" || mode == xhttpModeAuto {
 		if ep.Reality != nil {
 			mode = xhttpModeStreamOne
@@ -59,146 +77,441 @@ func dialXHTTP(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 			mode = xhttpModePacketUp
 		}
 	}
+	h3 := cfg.H3 && ep.Reality == nil
 	useH2 := ep.TLS || ep.Reality != nil
-	if (mode == xhttpModeStreamOne || mode == xhttpModeStreamUp) && !useH2 {
-		return nil, fmt.Errorf("xhttp: mode %q requires TLS or REALITY", mode)
+	if h3 {
+		useH2 = false
 	}
-	client, closeClient, err := newXHTTPClient(ep, useH2)
+	if (mode == xhttpModeStreamOne || mode == xhttpModeStreamUp) && !useH2 && !h3 {
+		return nil, fmt.Errorf("xhttp: mode %q requires TLS, REALITY or HTTP/3", mode)
+	}
+	if ep.xhttpUploadPool == nil {
+		if err := ep.initXHTTPPools(); err != nil {
+			return nil, err
+		}
+	}
+	uploadCarrier, err := ep.xhttpUploadPool.acquire()
 	if err != nil {
 		return nil, err
 	}
+	uploadBase, err := xhttpBaseURL(cfg, ep, useH2 || h3)
+	if err != nil {
+		ep.xhttpUploadPool.release(uploadCarrier)
+		return nil, err
+	}
 	conn := &xhttpConn{
-		client: client,
-		closer: closeClient,
-		mode:   mode,
+		uploadClient:    uploadCarrier.client,
+		downloadClient:  uploadCarrier.client,
+		uploadCarrier:   uploadCarrier,
+		downloadCarrier: uploadCarrier,
+		uploadPool:      ep.xhttpUploadPool,
+		downloadPool:    ep.xhttpUploadPool,
+		sameCarrier:     true,
+		downloadCfg:     cfg,
+		uploadBase:      uploadBase,
+		downloadBase:    uploadBase,
+		mode:            mode,
+		cfg:             cfg,
 	}
 	conn.ctx, conn.cancel = context.WithCancel(context.Background())
 
-	scheme := "http"
-	if useH2 {
-		scheme = "https"
-	}
-	host := ep.WSHost
-	if host == "" {
-		if ep.TLS || ep.Reality != nil {
-			host = ep.SNI
-		} else {
-			host = ep.Server
+	if cfg.Download != nil {
+		if mode == xhttpModeStreamOne {
+			ep.xhttpUploadPool.release(uploadCarrier)
+			conn.cancel()
+			return nil, fmt.Errorf("xhttp: downloadSettings cannot be used with stream-one")
 		}
+		dl := cfg.Download
+		dlEp := &Endpoint{
+			Proto:     "xhttp",
+			Server:    dl.Server,
+			Port:      dl.Port,
+			TLS:       dl.UseTLS,
+			SNI:       dl.SNI,
+			Insecure:  ep.Insecure || dl.Insecure,
+			Upstreams: ep.Upstreams,
+		}
+		if ep.xhttpDownloadPool == nil {
+			ep.xhttpUploadPool.release(uploadCarrier)
+			conn.cancel()
+			return nil, fmt.Errorf("xhttp: download client pool is not initialized")
+		}
+		downloadCarrier, err := ep.xhttpDownloadPool.acquire()
+		if err != nil {
+			ep.xhttpUploadPool.release(uploadCarrier)
+			conn.cancel()
+			return nil, err
+		}
+		downloadBase, err := xhttpBaseURL(dl.Config, dlEp, dl.UseTLS || dl.H3)
+		if err != nil {
+			ep.xhttpDownloadPool.release(downloadCarrier)
+			ep.xhttpUploadPool.release(uploadCarrier)
+			conn.cancel()
+			return nil, err
+		}
+		conn.downloadClient = downloadCarrier.client
+		conn.downloadCarrier = downloadCarrier
+		conn.downloadPool = ep.xhttpDownloadPool
+		conn.sameCarrier = false
+		conn.downloadCfg = dl.Config
+		conn.downloadBase = downloadBase
 	}
-	if host == "" {
-		host = ep.Server
-	}
-	path, rawQuery := splitXHTTPPath(ep.WSPath)
-	base := &url.URL{Scheme: scheme, Host: host, Path: path, RawQuery: rawQuery}
-	sessionID := ""
+
 	if mode != xhttpModeStreamOne {
-		sessionID = newXHTTPSessionID()
+		conn.sessionID = cfg.newSessionID()
 	}
-	streamBase := xhttpRequestURL(base)
 
 	switch mode {
 	case xhttpModeStreamOne:
-		uploadReader, uploadWriter := io.Pipe()
-		readPipe, readWriter := io.Pipe()
-		conn.uploadPipe = uploadWriter
-		conn.readPipe = readPipe
-		go func() {
-			req, err := http.NewRequestWithContext(conn.ctx, http.MethodPost, streamBase, uploadReader)
-			if err != nil {
-				_ = readWriter.CloseWithError(err)
-				return
-			}
-			req.Header.Set("Content-Type", "application/grpc")
-			resp, err := client.Do(req)
-			if err != nil {
-				_ = readWriter.CloseWithError(err)
-				return
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				_ = readWriter.CloseWithError(fmt.Errorf("xhttp: stream-one status %s", resp.Status))
-				return
-			}
-			_, err = io.Copy(readWriter, resp.Body)
-			_ = readWriter.CloseWithError(err)
-		}()
+		conn.startStreamOne()
 	case xhttpModeStreamUp:
-		uploadReader, uploadWriter := io.Pipe()
-		readPipe, readWriter := io.Pipe()
-		conn.uploadPipe = uploadWriter
-		conn.readPipe = readPipe
-		downloadURL := xhttpRequestURL(appendXHTTPPath(base, sessionID, ""))
-		go func() {
-			req, err := http.NewRequestWithContext(conn.ctx, http.MethodGet, downloadURL, nil)
-			if err != nil {
-				_ = readWriter.CloseWithError(err)
-				return
-			}
-			resp, err := client.Do(req)
-			if err != nil {
-				_ = readWriter.CloseWithError(err)
-				return
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				_ = readWriter.CloseWithError(fmt.Errorf("xhttp: stream-up download status %s", resp.Status))
-				return
-			}
-			_, err = io.Copy(readWriter, resp.Body)
-			_ = readWriter.CloseWithError(err)
-		}()
-		uploadURL := xhttpRequestURL(appendXHTTPPath(base, sessionID, ""))
-		go func() {
-			req, err := http.NewRequestWithContext(conn.ctx, http.MethodPost, uploadURL, uploadReader)
-			if err != nil {
-				_ = uploadReader.CloseWithError(err)
-				return
-			}
-			req.Header.Set("Content-Type", "application/grpc")
-			resp, err := client.Do(req)
-			if err != nil {
-				_ = uploadReader.CloseWithError(err)
-				return
-			}
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
-		}()
+		conn.startStreamUp()
 	case xhttpModePacketUp:
-		readPipe, readWriter := io.Pipe()
-		conn.readPipe = readPipe
-		conn.upCh = make(chan []byte, 32)
-		downloadURL := xhttpRequestURL(appendXHTTPPath(base, sessionID, ""))
-		go func() {
-			req, err := http.NewRequestWithContext(conn.ctx, http.MethodGet, downloadURL, nil)
-			if err != nil {
-				_ = readWriter.CloseWithError(err)
-				return
-			}
-			resp, err := client.Do(req)
-			if err != nil {
-				_ = readWriter.CloseWithError(err)
-				return
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				_ = readWriter.CloseWithError(fmt.Errorf("xhttp: packet-up download status %s", resp.Status))
-				return
-			}
-			_, err = io.Copy(readWriter, resp.Body)
-			_ = readWriter.CloseWithError(err)
-		}()
-		conn.psBase = appendXHTTPPath(base, sessionID, "")
-		go conn.uploadLoop()
+		conn.startPacketUp()
 	default:
-		closeClient()
+		conn.closeClients()
 		conn.cancel()
 		return nil, fmt.Errorf("xhttp: unknown mode %q", mode)
 	}
 	return conn, nil
 }
 
-func newXHTTPClient(ep *Endpoint, useH2 bool) (*http.Client, func(), error) {
+func (c *xhttpConn) startStreamOne() {
+	uploadReader, uploadWriter := io.Pipe()
+	readPipe, readWriter := io.Pipe()
+	c.uploadPipe = uploadWriter
+	c.readPipe = readPipe
+	c.downloadWriter = readWriter
+	go func() {
+		req, err := xhttpNewRequest(c.ctx, c.cfg.UplinkHTTPMethod, c.uploadBase, c.cfg, "", "", uploadReader, true, nil)
+		if err != nil {
+			_ = readWriter.CloseWithError(err)
+			return
+		}
+		resp, err := c.uploadClient.Do(req)
+		if err != nil {
+			_ = readWriter.CloseWithError(err)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			_ = readWriter.CloseWithError(fmt.Errorf("xhttp: stream-one status %s", resp.Status))
+			return
+		}
+		_, err = io.Copy(readWriter, resp.Body)
+		_ = readWriter.CloseWithError(err)
+	}()
+}
+
+func (c *xhttpConn) startDownload() {
+	go func() {
+		req, err := xhttpNewRequest(c.ctx, http.MethodGet, c.downloadBase, c.downloadCfg, c.sessionID, "", nil, false, nil)
+		if err != nil {
+			_ = c.downloadWriter.CloseWithError(err)
+			return
+		}
+		resp, err := c.downloadClient.Do(req)
+		if err != nil {
+			_ = c.downloadWriter.CloseWithError(err)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			_ = c.downloadWriter.CloseWithError(fmt.Errorf("xhttp: download status %s", resp.Status))
+			return
+		}
+		_, err = io.Copy(c.downloadWriter, resp.Body)
+		_ = c.downloadWriter.CloseWithError(err)
+	}()
+}
+
+func (c *xhttpConn) startStreamUp() {
+	uploadReader, uploadWriter := io.Pipe()
+	readPipe, readWriter := io.Pipe()
+	c.uploadPipe = uploadWriter
+	c.readPipe = readPipe
+	c.downloadWriter = readWriter
+	c.startDownload()
+	go func() {
+		req, err := xhttpNewRequest(c.ctx, c.cfg.UplinkHTTPMethod, c.uploadBase, c.cfg, c.sessionID, "", uploadReader, true, nil)
+		if err != nil {
+			_ = uploadReader.CloseWithError(err)
+			return
+		}
+		resp, err := c.uploadClient.Do(req)
+		if err != nil {
+			_ = uploadReader.CloseWithError(err)
+			return
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}()
+}
+
+func (c *xhttpConn) startPacketUp() {
+	readPipe, readWriter := io.Pipe()
+	c.readPipe = readPipe
+	c.downloadWriter = readWriter
+	buffered := c.cfg.ScMaxBufferedPosts
+	if buffered <= 0 {
+		buffered = 30
+	}
+	c.upCh = make(chan []byte, buffered)
+	c.startDownload()
+	go c.uploadLoop()
+}
+
+func (c *xhttpConn) uploadLoop() {
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case data, ok := <-c.upCh:
+			if !ok {
+				return
+			}
+			if err := c.postPackets(data); err != nil {
+				if c.downloadWriter != nil {
+					_ = c.downloadWriter.CloseWithError(err)
+				}
+				return
+			}
+		}
+	}
+}
+
+func (c *xhttpConn) postPackets(data []byte) error {
+	maxChunk := c.cfg.ScMaxEachPostBytes.To
+	if maxChunk <= 0 {
+		maxChunk = 1000000
+	}
+	method := c.cfg.UplinkHTTPMethod
+	if method == "" {
+		method = http.MethodPost
+	}
+	for len(data) > 0 {
+		n := len(data)
+		if n > maxChunk {
+			n = maxChunk
+		}
+		chunk := data[:n]
+		data = data[n:]
+		if c.seq > 0 {
+			if delay := c.cfg.ScMinPostsIntervalMs.rand(); delay > 0 {
+				select {
+				case <-c.ctx.Done():
+					return c.ctx.Err()
+				case <-time.After(time.Duration(delay) * time.Millisecond):
+				}
+			}
+		}
+		seq := c.seq
+		c.seq++
+		req, err := xhttpNewRequest(c.ctx, method, c.uploadBase, c.cfg, c.sessionID, strconv.FormatInt(seq, 10), nil, false, chunk)
+		if err != nil {
+			return err
+		}
+		resp, err := c.uploadClient.Do(req)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("xhttp: packet-up upload status %s", resp.Status)
+		}
+	}
+	return nil
+}
+
+func xhttpNewRequest(ctx context.Context, method string, base *url.URL, cfg *XHTTPConfig, sessionID, seq string, body io.Reader, stream bool, packetData []byte) (*http.Request, error) {
+	u := *base
+	var bodyReader io.Reader = body
+	if packetData != nil {
+		placement := cfg.UplinkDataPlacement
+		if placement == "" || placement == "auto" {
+			placement = "body"
+		}
+		if placement == "body" {
+			bodyReader = bytes.NewReader(packetData)
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), bodyReader)
+	if err != nil {
+		return nil, err
+	}
+	for key, value := range cfg.Headers {
+		req.Header.Set(key, value)
+	}
+	if packetData != nil {
+		placement := cfg.UplinkDataPlacement
+		if placement == "" || placement == "auto" {
+			placement = "body"
+		}
+		switch placement {
+		case "header":
+			for key, value := range xhttpEncodeHeaderPayload(packetData, cfg) {
+				req.Header.Set(key, value)
+			}
+		case "cookie":
+			xhttpAddCookiePayload(req, packetData, cfg)
+		case "body":
+			req.ContentLength = int64(len(packetData))
+		}
+	}
+	if stream && body != nil && !cfg.NoGRPCHeader {
+		req.Header.Set("Content-Type", "application/grpc")
+	}
+	xhttpApplyPadding(req, cfg)
+	xhttpApplyMeta(req, cfg, sessionID, seq)
+	return req, nil
+}
+
+func base64RawURLEncode(data []byte) string {
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+func xhttpAddCookiePayload(req *http.Request, data []byte, cfg *XHTTPConfig) {
+	encoded := base64RawURLEncode(data)
+	key := cfg.UplinkDataKey
+	if key == "" {
+		key = "x_data"
+	}
+	chunkRange := cfg.UplinkChunkSize
+	if !chunkRange.isSet() {
+		chunkRange = xhttpRange{2048, 3072}
+	}
+	for i := 0; len(encoded) > 0; i++ {
+		size := chunkRange.rand()
+		if size > len(encoded) {
+			size = len(encoded)
+		}
+		req.AddCookie(&http.Cookie{Name: fmt.Sprintf("%s_%d", key, i), Value: encoded[:size]})
+		encoded = encoded[size:]
+	}
+}
+
+func xhttpApplyPadding(req *http.Request, cfg *XHTTPConfig) {
+	placement := cfg.XPaddingPlacement
+	key := cfg.XPaddingKey
+	header := cfg.XPaddingHeader
+	method := cfg.XPaddingMethod
+	if !cfg.XPaddingObfsMode {
+		placement = "queryInHeader"
+		key = "x_padding"
+		header = "Referer"
+		method = "repeat-x"
+	}
+	if key == "" {
+		key = "x_padding"
+	}
+	if header == "" {
+		header = "X-Padding"
+	}
+	value := xhttpGeneratePadding(method, cfg.XPaddingBytes.rand())
+	switch placement {
+	case "query":
+		q := req.URL.Query()
+		q.Set(key, value)
+		req.URL.RawQuery = q.Encode()
+	case "header":
+		req.Header.Set(header, value)
+	case "cookie":
+		req.AddCookie(&http.Cookie{Name: key, Value: value})
+	default: // queryInHeader
+		u := *req.URL
+		u.RawQuery = key + "=" + value
+		req.Header.Set(header, u.String())
+	}
+}
+
+func xhttpApplyMeta(req *http.Request, cfg *XHTTPConfig, sessionID, seq string) {
+	if sessionID != "" {
+		xhttpApplyPlacement(req, cfg.SessionIDPlacement, cfg.SessionIDKey, sessionID)
+	}
+	if seq != "" {
+		xhttpApplyPlacement(req, cfg.SeqPlacement, cfg.SeqKey, seq)
+	}
+}
+
+func xhttpApplyPlacement(req *http.Request, placement, key, value string) {
+	switch placement {
+	case "query":
+		q := req.URL.Query()
+		q.Set(key, value)
+		req.URL.RawQuery = q.Encode()
+	case "header":
+		req.Header.Set(key, value)
+	case "cookie":
+		req.AddCookie(&http.Cookie{Name: key, Value: value})
+	default: // path
+		appendXHTTPPathValue(req.URL, value)
+	}
+}
+
+func appendXHTTPPathValue(u *url.URL, value string) {
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	if strings.HasSuffix(u.Path, "/") {
+		u.Path += value
+	} else {
+		u.Path += "/" + value
+	}
+}
+
+func xhttpBaseURL(cfg *XHTTPConfig, ep *Endpoint, secure bool) (*url.URL, error) {
+	scheme := "http"
+	if secure {
+		scheme = "https"
+	}
+	host := cfg.Host
+	if host == "" {
+		host = ep.Server
+	}
+	path, query := cfg.basePath()
+	return &url.URL{Scheme: scheme, Host: host, Path: path, RawQuery: query}, nil
+}
+
+func newXHTTPClient(ep *Endpoint, useH2, useH3 bool) (*http.Client, func(), error) {
+	if useH3 {
+		if ep.Reality != nil {
+			return nil, nil, fmt.Errorf("xhttp: REALITY uses HTTP/2, not HTTP/3")
+		}
+		if !ep.TLS {
+			return nil, nil, fmt.Errorf("xhttp: HTTP/3 requires TLS")
+		}
+		if len(ep.Upstreams) > 0 {
+			return nil, nil, fmt.Errorf("xhttp: HTTP/3 cannot use -proxy chains")
+		}
+		udpAddr, err := net.ResolveUDPAddr("udp", ep.address())
+		if err != nil {
+			return nil, nil, err
+		}
+		udpConn, err := net.ListenUDP("udp", nil)
+		if err != nil {
+			return nil, nil, err
+		}
+		quicTr := &quic.Transport{Conn: udpConn}
+		tlsCfg := proxyTLSConfig(ep)
+		tlsCfg.NextProtos = []string{"h3"}
+		transport := &http3.Transport{
+			TLSClientConfig: tlsCfg,
+			QUICConfig: &quic.Config{
+				KeepAlivePeriod: 15 * time.Second,
+				MaxIdleTimeout:  30 * time.Second,
+			},
+			Dial: func(ctx context.Context, _ string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+				return quicTr.Dial(ctx, udpAddr, tlsCfg, cfg)
+			},
+		}
+		closer := func() {
+			_ = transport.Close()
+			quicTr.Close()
+			_ = udpConn.Close()
+		}
+		return &http.Client{Transport: transport}, closer, nil
+	}
 	if useH2 {
 		transport := &http2.Transport{
 			DialTLSContext: func(ctx context.Context, _, _ string, _ *tls.Config) (net.Conn, error) {
@@ -235,111 +548,6 @@ func newXHTTPClient(ep *Endpoint, useH2 bool) (*http.Client, func(), error) {
 	return &http.Client{Transport: transport}, transport.CloseIdleConnections, nil
 }
 
-func splitXHTTPPath(raw string) (string, string) {
-	if raw == "" {
-		return "/", ""
-	}
-	if !strings.HasPrefix(raw, "/") {
-		raw = "/" + raw
-	}
-	path, query := raw, ""
-	if idx := strings.Index(raw, "?"); idx >= 0 {
-		path, query = raw[:idx], raw[idx+1:]
-	}
-	if !strings.HasSuffix(path, "/") {
-		path += "/"
-	}
-	return path, query
-}
-
-func appendXHTTPPath(base *url.URL, sessionID, seq string) *url.URL {
-	out := *base
-	path := out.Path
-	if path == "" {
-		path = "/"
-	}
-	if sessionID != "" {
-		if strings.HasSuffix(path, "/") {
-			path += sessionID
-		} else {
-			path += "/" + sessionID
-		}
-	}
-	if seq != "" {
-		if strings.HasSuffix(path, "/") {
-			path += seq
-		} else {
-			path += "/" + seq
-		}
-	}
-	out.Path = path
-	return &out
-}
-
-func xhttpRequestURL(u *url.URL) string {
-	out := *u
-	q := out.Query()
-	q.Set("x_padding", strings.Repeat("X", 256))
-	out.RawQuery = q.Encode()
-	return out.String()
-}
-
-func newXHTTPSessionID() string {
-	var buf [16]byte
-	if _, err := rand.Read(buf[:]); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano(), 16)
-	}
-	return hex.EncodeToString(buf[:])
-}
-
-func (c *xhttpConn) uploadLoop() {
-	for {
-		select {
-		case <-c.ctx.Done():
-			return
-		case data, ok := <-c.upCh:
-			if !ok {
-				return
-			}
-			if err := c.postPackets(data); err != nil {
-				return
-			}
-		}
-	}
-}
-
-func (c *xhttpConn) postPackets(data []byte) error {
-	const maxChunk = 900 * 1024
-	for len(data) > 0 {
-		n := len(data)
-		if n > maxChunk {
-			n = maxChunk
-		}
-		chunk := data[:n]
-		data = data[n:]
-		c.mu.Lock()
-		seq := c.seq
-		c.seq++
-		c.mu.Unlock()
-		urlStr := xhttpRequestURL(appendXHTTPPath(c.psBase, "", strconv.FormatInt(seq, 10)))
-		req, err := http.NewRequestWithContext(c.ctx, http.MethodPost, urlStr, bytes.NewReader(chunk))
-		if err != nil {
-			return err
-		}
-		req.ContentLength = int64(len(chunk))
-		resp, err := c.client.Do(req)
-		if err != nil {
-			return err
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("xhttp: packet-up upload status %s", resp.Status)
-		}
-	}
-	return nil
-}
-
 func (c *xhttpConn) Read(p []byte) (int, error) {
 	return c.readPipe.Read(p)
 }
@@ -360,6 +568,15 @@ func (c *xhttpConn) Write(p []byte) (int, error) {
 	return c.uploadPipe.Write(p)
 }
 
+func (c *xhttpConn) closeClients() {
+	if !c.sameCarrier && c.downloadCarrier != nil && c.downloadPool != nil {
+		c.downloadPool.release(c.downloadCarrier)
+	}
+	if c.uploadCarrier != nil && c.uploadPool != nil {
+		c.uploadPool.release(c.uploadCarrier)
+	}
+}
+
 func (c *xhttpConn) Close() error {
 	c.mu.Lock()
 	if c.closed {
@@ -375,9 +592,7 @@ func (c *xhttpConn) Close() error {
 	if c.readPipe != nil {
 		_ = c.readPipe.Close()
 	}
-	if c.closer != nil {
-		c.closer()
-	}
+	c.closeClients()
 	return nil
 }
 

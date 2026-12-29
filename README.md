@@ -11,17 +11,17 @@ Use it only on infrastructure you own or are explicitly allowed to test.
 
 | Protocol | Transports | Notes |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; `flow=xtls-rprx-vision`; no VLESS Encryption yet |
-| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC/XHTTP |
-| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | SHA-224 password hash + command + address/port + CRLF; REALITY raw/gRPC/XHTTP |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision`; no VLESS Encryption yet |
+| VMess | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
+| Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | SHA-224 password hash + command + address/port + CRLF; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Shadowsocks | TCP | AEAD and Shadowsocks 2022 ciphers; SIP003 plugins are not supported |
 | Hysteria2 | QUIC/UDP | TLS, auth, optional `obfs=salamander`; `mport` uses its first port |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic auth, `remoteDNS`; HTTP/3 only, no WARP/HTTP2 |
 | Direct proxy outbounds | TCP | SOCKS5/5h, SOCKS4/4a, HTTP and HTTPS proxies as the endpoint; user/password auth |
 | Upstream proxy chain | TCP | `-proxy`/`-proxy-file`: chain SOCKS5/4/HTTP/HTTPS before the endpoint |
 
-Not implemented yet: XDRIVE, mKCP, TUIC, WireGuard, UDP, XHTTP over HTTP/3 and
-MASQUE over HTTP/2 or WARP. Those need Xray-specific transports or more networking
+Not implemented yet: XDRIVE, mKCP, TUIC, WireGuard, UDP and MASQUE over
+HTTP/2 or WARP. Those need Xray-specific transports or more networking
 stack work; they are the next stages of this project.
 
 The `syn` / `ack` / `flood` modes from the old Hellcat-v2 sketch are intentionally
@@ -85,26 +85,47 @@ appear in the tunnel; use a public address or the server's LAN address.
 
 ### XHTTP
 
-VLESS/VMess/Trojan over XHTTP with the default session/sequence path placement:
+VLESS/VMess/Trojan over XHTTP:
 
 ```bash
-# TLS, auto mode (packet-up over HTTP/2)
+# TLS, HTTP/2, auto (packet-up)
 ./hellcat-raw -url 'vless://UUID@example.com:443?type=xhttp&security=tls&sni=example.com&path=%2Fx#xhttp' \
   -clients 100 -duration 30s -target https://example.com/
 
-# REALITY, auto mode (stream-one over HTTP/2)
+# HTTP/3
+./hellcat-raw -url 'vless://UUID@example.com:443?type=xhttp&security=tls&sni=example.com&alpn=h3&path=%2Fx#xhttp-h3' \
+  -clients 100 -duration 30s
+
+# REALITY, auto (stream-one over HTTP/2)
 ./hellcat-raw -url 'vless://UUID@example.com:443?type=xhttp&security=reality&pbk=PUBLIC_KEY&sid=&fp=chrome&sni=example.com&path=%2Fx#xhttp-reality' \
   -clients 100 -duration 30s
+
+# full XHTTP extra options
+./hellcat-raw -url 'vless://UUID@example.com:443?type=xhttp&security=tls&sni=example.com&path=%2Fx&mode=packet-up&extra=%7B%22headers%22%3A%7B%22X-Client%22%3A%22hellcat%22%7D%7D#xhttp' ...
 ```
 
-`mode` can be `auto`, `packet-up`, `stream-up` or `stream-one`. With `auto`,
-REALITY uses `stream-one` and other configurations use `packet-up`, matching
-Xray. Without TLS the client uses HTTP/1.1; with TLS/REALITY it uses HTTP/2.
-`stream-up` and `stream-one` require TLS or REALITY.
+Modes: `auto`, `packet-up`, `stream-up`, `stream-one`. With `auto`, REALITY
+uses `stream-one` and other configurations use `packet-up`, matching Xray.
+HTTP/1.1 is used without TLS; TLS/REALITY use HTTP/2; TLS with `alpn=h3` uses
+HTTP/3. `stream-up` and `stream-one` require TLS, REALITY or HTTP/3.
 
-`x_padding` is generated and the default path metadata is used. Not implemented:
-HTTP/3, `extra`/xmux/download settings, session/sequence placement other than
-`path`, and custom XHTTP headers.
+`extra` JSON and flat query options are supported: custom `headers`,
+`xPaddingBytes`, `xPaddingObfsMode`/`xPaddingKey`/`xPaddingHeader`/
+`xPaddingPlacement`/`xPaddingMethod` (`repeat-x` and `tokenish`),
+`sessionIDPlacement`/`sessionIDKey`, `seqPlacement`/`seqKey`,
+`uplinkDataPlacement`/`uplinkDataKey`/`uplinkChunkSize`, `uplinkHTTPMethod`,
+`noGRPCHeader`, `scMaxEachPostBytes`, `scMinPostsIntervalMs`,
+`scMaxBufferedPosts`, `sessionIDTable`/`sessionIDLength`, `xmux`, and
+`downloadSettings` (separate GET endpoint with its own TLS/HTTP2/HTTP3 and
+XHTTP path/host/options).
+
+`xmux` limits are applied through an HTTP-client carrier pool: `maxConnections`,
+`maxConcurrency`, `cMaxReuseTimes`, `hMaxRequestTimes` and `hMaxReusableSecs`.
+`hKeepAlivePeriod` is accepted but not used for keepalive. Server-only options
+(`noSSEHeader`, `scStreamUpServerSecs`) are accepted and ignored.
+
+HTTP/3 cannot be combined with `-proxy` TCP chains; use direct or H1/H2 for
+chained traffic. REALITY XHTTP always uses HTTP/2, as in Xray.
 
 ### REALITY
 
@@ -274,8 +295,9 @@ are not generated.
    REALITY/uTLS, WS/WSS, HTTPUpgrade, gRPC or XHTTP, optionally through the
    `-proxy` chain. WebSocket and HTTPUpgrade use the exact configured path (no
    random suffix). gRPC opens a `/serviceName/Tun` HTTP/2 stream (TLS/h2 or
-   h2c). XHTTP uses packet-up/stream-up/stream-one requests over HTTP/1.1 or
-   HTTP/2 with the default path metadata and `x_padding`.
+   h2c). XHTTP uses packet-up/stream-up/stream-one requests over HTTP/1.1,
+   HTTP/2 or HTTP/3 with configurable metadata placement, padding, headers and
+   an xmux carrier pool.
 3. The protocol handshake is written for the requested target. VLESS/Trojan use
    the raw protocol framing; VMess uses the AEAD client from
    [`metacubex`-compatible yuhaiin VMess](https://github.com/Asutorufa/yuhaiin)
@@ -306,10 +328,12 @@ Hysteria2/MASQUE servers for TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS,
 REALITY, QUIC and HTTP/3, including an HTTPS target. REALITY was checked for
 VLESS, Trojan and VMess (raw, gRPC and XHTTP), short IDs,
 `flow=xtls-rprx-vision` and through the proxy chain. XHTTP was checked in all
-four modes with no TLS, TLS and REALITY, including HTTPS targets and chains.
+four modes with no TLS, TLS, REALITY and HTTP/3, with custom
+`extra`/placements/padding/header payloads, `downloadSettings`, `xmux`, and
+through proxy chains (H1/H2).
 
 ## License
 
-Project code is MIT (see [LICENSE](LICENSE)). `reality.go`, `vision.go`, `grpc.go` and `xhttp.go` implement
+Project code is MIT (see [LICENSE](LICENSE)). `reality.go`, `vision.go`, `grpc.go`, `xhttp.go`, `xhttp_config.go` and `xhttp_pool.go` implement
 Xray-compatible REALITY/Vision/gRPC/XHTTP wire behavior and are licensed under MPL-2.0, following Xray-core;
 see [LICENSE-MPL-2.0](LICENSE-MPL-2.0).

@@ -15,35 +15,38 @@ import (
 // it describes only what the raw handshake needs and does not build an Xray
 // config.
 type Endpoint struct {
-	Proto        string // vless, vmess, trojan, ss
-	Name         string
-	Server       string
-	Port         int
-	TLS          bool
-	Insecure     bool
-	SNI          string
-	Mode         string // tcp or ws
-	WSPath       string
-	WSHost       string
-	UUID         string
-	Password     string
-	Method       string // shadowsocks cipher
-	Security     string // vmess cipher: auto, aes-128-gcm, chacha20-poly1305, none
-	AlterID      int
-	Flow         string
-	Obfs         string // hysteria2 obfuscation (salamander)
-	ObfsPassword string
-	Username     string // masque Basic auth user
-	Authority    string // masque :authority / HTTP Host
-	Path         string // masque CONNECT-IP path
-	RemoteDNS    []string
-	MTU          int
-	Proxy        *ProxySpec  // direct SOCKS/HTTP outbound (no VLESS/Trojan/etc.)
-	Upstreams    []ProxySpec // optional TCP proxy chain to reach this endpoint
-	ServiceName  string      // gRPC service name
-	XHTTPMode    string
-	Reality      *RealityConfig
-	grpc         *grpcTransport
+	Proto             string // vless, vmess, trojan, ss
+	Name              string
+	Server            string
+	Port              int
+	TLS               bool
+	Insecure          bool
+	SNI               string
+	Mode              string // tcp or ws
+	WSPath            string
+	WSHost            string
+	UUID              string
+	Password          string
+	Method            string // shadowsocks cipher
+	Security          string // vmess cipher: auto, aes-128-gcm, chacha20-poly1305, none
+	AlterID           int
+	Flow              string
+	Obfs              string // hysteria2 obfuscation (salamander)
+	ObfsPassword      string
+	Username          string // masque Basic auth user
+	Authority         string // masque :authority / HTTP Host
+	Path              string // masque CONNECT-IP path
+	RemoteDNS         []string
+	MTU               int
+	Proxy             *ProxySpec  // direct SOCKS/HTTP outbound (no VLESS/Trojan/etc.)
+	Upstreams         []ProxySpec // optional TCP proxy chain to reach this endpoint
+	ServiceName       string      // gRPC service name
+	XHTTPMode         string
+	XHTTP             *XHTTPConfig
+	xhttpUploadPool   *xhttpPool
+	xhttpDownloadPool *xhttpPool
+	Reality           *RealityConfig
+	grpc              *grpcTransport
 }
 
 func (e *Endpoint) address() string {
@@ -166,11 +169,13 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		authority = queryValue(q, "authority", "host")
 	}
 	xhttpMode := ""
+	var xhttpCfg *XHTTPConfig
 	if mode == "xhttp" {
-		xhttpMode, err = normalizeXHTTPMode(q.Get("mode"))
+		xhttpCfg, err = parseXHTTPConfig(q, sni, path, useTLS, reality != nil)
 		if err != nil {
 			return nil, fmt.Errorf("vless: %w", err)
 		}
+		xhttpMode = xhttpCfg.Mode
 	}
 	return &Endpoint{
 		Proto:       "vless",
@@ -187,6 +192,7 @@ func parseVLESSLink(raw string) (*Endpoint, error) {
 		ServiceName: serviceName,
 		Authority:   authority,
 		XHTTPMode:   xhttpMode,
+		XHTTP:       xhttpCfg,
 		Reality:     reality,
 	}, nil
 }
@@ -268,11 +274,13 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 		authority = queryValue(q, "authority", "host")
 	}
 	xhttpMode := ""
+	var xhttpCfg *XHTTPConfig
 	if mode == "xhttp" {
-		xhttpMode, err = normalizeXHTTPMode(q.Get("mode"))
+		xhttpCfg, err = parseXHTTPConfig(q, sni, path, useTLS, reality != nil)
 		if err != nil {
 			return nil, fmt.Errorf("trojan: %w", err)
 		}
+		xhttpMode = xhttpCfg.Mode
 	}
 	return &Endpoint{
 		Proto:       "trojan",
@@ -288,27 +296,29 @@ func parseTrojanLink(raw string) (*Endpoint, error) {
 		ServiceName: serviceName,
 		Authority:   authority,
 		XHTTPMode:   xhttpMode,
+		XHTTP:       xhttpCfg,
 		Reality:     reality,
 	}, nil
 }
 
 type vmessJSON struct {
-	Add  string  `json:"add"`
-	Port jsonInt `json:"port"`
-	ID   string  `json:"id"`
-	Aid  jsonInt `json:"aid"`
-	Scy  string  `json:"scy"`
-	Net  string  `json:"net"`
-	Type string  `json:"type"`
-	Host string  `json:"host"`
-	Path string  `json:"path"`
-	TLS  string  `json:"tls"`
-	Sni  string  `json:"sni"`
-	Ps   string  `json:"ps"`
-	PBK  string  `json:"pbk"`
-	SID  string  `json:"sid"`
-	FP   string  `json:"fp"`
-	SPX  string  `json:"spx"`
+	Add   string          `json:"add"`
+	Port  jsonInt         `json:"port"`
+	ID    string          `json:"id"`
+	Aid   jsonInt         `json:"aid"`
+	Scy   string          `json:"scy"`
+	Net   string          `json:"net"`
+	Type  string          `json:"type"`
+	Host  string          `json:"host"`
+	Path  string          `json:"path"`
+	TLS   string          `json:"tls"`
+	Sni   string          `json:"sni"`
+	Ps    string          `json:"ps"`
+	PBK   string          `json:"pbk"`
+	SID   string          `json:"sid"`
+	FP    string          `json:"fp"`
+	SPX   string          `json:"spx"`
+	Extra json.RawMessage `json:"extra"`
 }
 
 type jsonInt int
@@ -409,8 +419,33 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 		authority = strings.TrimSpace(v.Host)
 	}
 	xhttpMode := ""
+	var xhttpCfg *XHTTPConfig
 	if mode == "xhttp" {
-		xhttpMode = "auto"
+		xq := url.Values{}
+		if v.Path != "" {
+			xq.Set("path", v.Path)
+		}
+		if v.Host != "" {
+			xq.Set("host", v.Host)
+		}
+		if v.Type != "" && !strings.EqualFold(v.Type, "none") {
+			xq.Set("mode", v.Type)
+		}
+		if len(v.Extra) > 0 {
+			rawExtra := strings.TrimSpace(string(v.Extra))
+			if strings.HasPrefix(rawExtra, "\"") {
+				var s string
+				if err := json.Unmarshal(v.Extra, &s); err == nil {
+					rawExtra = s
+				}
+			}
+			xq.Set("extra", rawExtra)
+		}
+		xhttpCfg, err = parseXHTTPConfig(xq, sni, path, useTLS, reality != nil)
+		if err != nil {
+			return nil, fmt.Errorf("vmess: %w", err)
+		}
+		xhttpMode = xhttpCfg.Mode
 	}
 	return &Endpoint{
 		Proto:       "vmess",
@@ -428,6 +463,7 @@ func parseVMessLink(raw string) (*Endpoint, error) {
 		ServiceName: serviceName,
 		Authority:   authority,
 		XHTTPMode:   xhttpMode,
+		XHTTP:       xhttpCfg,
 		Reality:     reality,
 	}, nil
 }
@@ -503,11 +539,13 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 		authority = queryValue(q, "authority", "host")
 	}
 	xhttpMode := ""
+	var xhttpCfg *XHTTPConfig
 	if mode == "xhttp" {
-		xhttpMode, err = normalizeXHTTPMode(q.Get("mode"))
+		xhttpCfg, err = parseXHTTPConfig(q, sni, path, useTLS, reality != nil)
 		if err != nil {
 			return nil, fmt.Errorf("vmess: %w", err)
 		}
+		xhttpMode = xhttpCfg.Mode
 	}
 	return &Endpoint{
 		Proto:       "vmess",
@@ -524,6 +562,7 @@ func parseVMessURI(raw string) (*Endpoint, error) {
 		ServiceName: serviceName,
 		Authority:   authority,
 		XHTTPMode:   xhttpMode,
+		XHTTP:       xhttpCfg,
 		Reality:     reality,
 	}, nil
 }

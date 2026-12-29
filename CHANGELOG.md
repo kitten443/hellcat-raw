@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0] — 2026-12-29
+
+- XHTTP HTTP/3 (`alpn=h3`), including H3 `downloadSettings` and stream modes.
+- `extra` JSON and flat XHTTP options: custom headers, `xPaddingBytes` with
+  `repeat-x`/`tokenish` and header/cookie/query/queryInHeader placements,
+  session/sequence placement in path/query/header/cookie, uplink data placement
+  in body/header/cookie, custom keys, uplink method, chunking and intervals,
+  session ID tables/lengths, `noGRPCHeader`.
+- `downloadSettings` with a separate XHTTP client and path/host/HTTP2/HTTP3.
+- `xmux` carrier pool (maxConnections, maxConcurrency, reuse/request/time limits).
+- Tests and documentation for all of the above.
+
 ## [0.6.0] — 2026-12-29
 
 - XHTTP transport for VLESS/VMess/Trojan: `auto`, `packet-up`, `stream-up` and
