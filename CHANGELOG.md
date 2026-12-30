@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.8.5] — 2026-12-30
+
+- HTTP keep-alive pool now scales with `-clients`: 1000 workers keep up to
+  1000 idle connections per host (was fixed at 128), reducing REALITY/TLS
+  redials after each wave.
+- `idlePoolSizes` unit test.
+- README performance-tuning section (EN/RU), including live-proxy filtering,
+  fd limits, server logging and realistic target choices.
+
 ## [0.8.4] — 2026-12-30
 
 - Vision: implement XTLS direct-copy (splice) downlink. When the server sends

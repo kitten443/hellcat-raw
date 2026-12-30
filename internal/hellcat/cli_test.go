@@ -47,3 +47,15 @@ func TestUpstreamRotation(t *testing.T) {
 		t.Fatalf("chain mode = %+v, want all 3", got)
 	}
 }
+
+func TestIdlePoolSizes(t *testing.T) {
+	if total, perHost := idlePoolSizes(1000); perHost != 1000 || total < 2000 {
+		t.Fatalf("1000 workers: total=%d perHost=%d", total, perHost)
+	}
+	if total, perHost := idlePoolSizes(10); perHost != 128 || total != 512 {
+		t.Fatalf("small run: total=%d perHost=%d", total, perHost)
+	}
+	if total, perHost := idlePoolSizes(100000); perHost != 4096 || total != 8192 {
+		t.Fatalf("large run: total=%d perHost=%d", total, perHost)
+	}
+}

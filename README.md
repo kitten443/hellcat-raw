@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.
 curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
 
 # prebuilt from the checkout
-sudo ./install.sh --prebuilt --version v0.8.4
+sudo ./install.sh --prebuilt --version v0.8.5
 
 # custom prefix / skip installing tools/Go
 sudo ./install.sh --prefix /opt
@@ -340,6 +340,30 @@ For an endpoint reached through an upstream proxy:
 For VLESS/VMess a matching UUID is required. For Trojan/Shadowsocks a matching
 password is required. Random credentials do not produce a valid handshake and
 are not generated.
+
+## Performance tuning
+
+- **Keep only live proxies.** Free lists contain dead/handshake-breaking
+  entries. A 1000-worker run is only as good as the number of proxies that
+  actually support REALITY; filter with a proxy checker or `-verbose` first.
+- **Use enough fds.** For 1000 workers: `ulimit -n 65535`. Each worker may hold
+  a TCP connection plus a TLS/REALITY socket.
+- **Use `-proxy-file` as a pool**, not a chain. Chaining 1000 free proxies fails
+  by design.
+- **Xray server logging:** `"loglevel": "warning"` (no access log) avoids
+  writing several lines per request; INFO logging can dominate CPU at 300+ rps.
+- **Use a local/fast target** when measuring RPS (e.g. a tiny static HTTP
+  server); use a large file when measuring throughput. Avoid `www.google.com`
+  for stable numbers.
+- **Don't over-subscribe workers.** 100–300 workers through 100 stable proxies
+  often beats 1000 through 1100 flaky ones; effective throughput is
+  `success_rate × RPS`.
+- **Server CPU:** at ~400 rps, VLESS+REALITY+Vision used ~0.6–1.0 vCPU on our
+  test server in INFO logging mode. Profile the server separately; NIC and RAM
+  were not the bottleneck.
+- **Keep-alive:** since v0.8.5 the client's idle pool scales with `-clients`
+  (1000 workers → 1000 idle connections per host), instead of closing and
+  redialing after every wave.
 
 ## Flags
 

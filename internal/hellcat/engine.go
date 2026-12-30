@@ -64,7 +64,7 @@ func run(ctx context.Context, endpoints []*Endpoint, opts RunOptions) error {
 			logf("skip %s %s:%d: %v", ep.Proto, ep.Server, ep.Port, err)
 			continue
 		}
-		clients = append(clients, proxyClient{proxy: proxy, client: newHTTPClient(proxy, opts.Insecure)})
+		clients = append(clients, proxyClient{proxy: proxy, client: newHTTPClient(proxy, opts.Insecure, opts.Clients)})
 	}
 	if len(clients) == 0 {
 		return fmt.Errorf("no usable proxy endpoints")
@@ -177,15 +177,16 @@ func (r *runner) doRequest(ctx context.Context, client *http.Client, buf []byte)
 	return true, n, nil
 }
 
-func newHTTPClient(proxy Proxy, insecure bool) *http.Client {
+func newHTTPClient(proxy Proxy, insecure bool, workers int) *http.Client {
+	idleTotal, idlePerHost := idlePoolSizes(workers)
 	transport := &http.Transport{
 		Proxy:                 nil,
 		DialContext:           proxy.DialContext,
 		ForceAttemptHTTP2:     false,
 		DisableKeepAlives:     false,
 		DisableCompression:    true,
-		MaxIdleConns:          512,
-		MaxIdleConnsPerHost:   128,
+		MaxIdleConns:          idleTotal,
+		MaxIdleConnsPerHost:   idlePerHost,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
@@ -200,6 +201,32 @@ func newHTTPClient(proxy Proxy, insecure bool) *http.Client {
 			return http.ErrUseLastResponse
 		},
 	}
+}
+
+// idlePoolSizes keeps enough keep-alive connections for the configured
+// concurrency. The old fixed 128-per-host cap made 1000-worker runs close and
+// redial most REALITY/TLS connections after every wave.
+func idlePoolSizes(workers int) (total, perHost int) {
+	total = 512
+	perHost = 128
+	if workers > 0 {
+		if workers > perHost {
+			perHost = workers
+		}
+		if workers*2 > total {
+			total = workers * 2
+		}
+	}
+	if perHost > 4096 {
+		perHost = 4096
+	}
+	if total > 8192 {
+		total = 8192
+	}
+	if total < perHost {
+		total = perHost
+	}
+	return total, perHost
 }
 
 func (r *runner) printStats(label string) {
