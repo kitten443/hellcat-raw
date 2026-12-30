@@ -160,6 +160,10 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 	if err != nil {
 		return nil, err
 	}
+	rawUpstream := upstream
+	if holder, ok := upstream.(rawConnCarrier); ok {
+		rawUpstream = holder.RawConn()
+	}
 	if p.ep.Proto == "vless" && p.ep.Encryption != nil {
 		encrypted, err := p.ep.Encryption.Handshake(upstream)
 		if err != nil {
@@ -188,7 +192,7 @@ func (p *endpointProxy) DialContext(ctx context.Context, _ string, addr string) 
 	if p.ep.Proto == "vless" {
 		conn := newVLESSConn(upstream)
 		if p.ep.Flow == "xtls-rprx-vision" {
-			return newVisionConn(conn, p.uuid), nil
+			return newVisionConn(conn, p.uuid, rawUpstream), nil
 		}
 		return conn, nil
 	}

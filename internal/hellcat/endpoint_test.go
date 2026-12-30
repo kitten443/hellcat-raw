@@ -158,13 +158,36 @@ func TestBuildVLESSVisionAddons(t *testing.T) {
 	}
 }
 
+func TestVisionConnDirectCopySwitch(t *testing.T) {
+	uuid, _ := parseUUID(testUUID)
+	// Command 2 (direct copy): block content "ab" is still in the outer TLS
+	// stream; bytes after it and future reads come from the raw TCP socket.
+	padded := append([]byte{}, uuid[:]...)
+	padded = append(padded, 2, 0, 2, 0, 0, 'a', 'b')
+	padded = append(padded, 'c', 'd')
+	raw := &bytesConn{data: []byte("ef")}
+	conn := newVisionConn(&bytesConn{data: padded}, uuid, raw)
+	var got []byte
+	for len(got) < 6 {
+		buf := make([]byte, 6-len(got))
+		n, err := conn.Read(buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, buf[:n]...)
+	}
+	if string(got) != "abcdef" {
+		t.Fatalf("got %q", got)
+	}
+}
+
 func TestVisionConnUnpadding(t *testing.T) {
 	uuid, _ := parseUUID(testUUID)
 	// One padded block with UUID + command 1 (end) + content "ok" + padding 3,
 	// followed by raw data.
 	padded := append([]byte{}, uuid[:]...)
 	padded = append(padded, 1, 0, 2, 0, 3, 'o', 'k', 0, 0, 0, 'r', 'a', 'w')
-	conn := newVisionConn(&bytesConn{data: padded}, uuid)
+	conn := newVisionConn(&bytesConn{data: padded}, uuid, nil)
 	out := make([]byte, 7)
 	n, err := conn.Read(out)
 	if err != nil {

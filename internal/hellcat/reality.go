@@ -150,7 +150,7 @@ func dialREALITY(ctx context.Context, ep *Endpoint, nextProtos []string) (net.Co
 		_ = raw.Close()
 		return nil, err
 	}
-	return conn, nil
+	return &rawConnHolder{Conn: conn, raw: raw}, nil
 }
 
 func realityHandshake(ctx context.Context, conn net.Conn, ep *Endpoint, nextProtos []string) (net.Conn, error) {

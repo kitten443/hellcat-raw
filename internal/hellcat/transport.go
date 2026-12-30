@@ -20,6 +20,21 @@ import (
 
 const dialTimeout = 10 * time.Second
 
+// rawConnHolder keeps the underlying TCP connection visible while exposing the
+// TLS/REALITY conn. XTLS Vision's direct-copy mode switches the downlink to the
+// raw TCP socket once the inner TLS stream is detected; Xray does the same via
+// UnwrapRawConn.
+type rawConnHolder struct {
+	net.Conn
+	raw net.Conn
+}
+
+func (c *rawConnHolder) RawConn() net.Conn { return c.raw }
+
+type rawConnCarrier interface {
+	RawConn() net.Conn
+}
+
 func proxyTLSConfig(ep *Endpoint) *tls.Config {
 	serverName := ep.SNI
 	if serverName == "" {
@@ -72,7 +87,7 @@ func dialUpstream(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("tls handshake: %w", err)
 	}
-	return tlsConn, nil
+	return &rawConnHolder{Conn: tlsConn, raw: conn}, nil
 }
 
 func dialWebSocket(ctx context.Context, ep *Endpoint) (net.Conn, error) {

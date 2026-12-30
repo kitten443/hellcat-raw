@@ -11,7 +11,7 @@ Use it only on infrastructure you own or are explicitly allowed to test.
 
 | Protocol | Transports | Notes |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision`; VLESS Encryption (X25519/ML-KEM-768, native/xorpub/random, 0-RTT) |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision` incl. direct-copy (splice) downlink; VLESS Encryption (X25519/ML-KEM-768, native/xorpub/random, 0-RTT) |
 | VMess | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | AEAD, `alterId` optional, ciphers `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | SHA-224 password hash + command + address/port + CRLF; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Shadowsocks | TCP | AEAD and Shadowsocks 2022 ciphers; SIP003 plugins are not supported |
@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.
 curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
 
 # prebuilt from the checkout
-sudo ./install.sh --prebuilt --version v0.8.3
+sudo ./install.sh --prebuilt --version v0.8.4
 
 # custom prefix / skip installing tools/Go
 sudo ./install.sh --prefix /opt
@@ -212,9 +212,10 @@ allowed only with `tcp` and `grpc`, matching Xray.
 
 Limitations: `pqv`/ML-DSA-65 verification is not implemented; on auth failure the
 client returns an error and does not simulate the `spx` spider/fallback crawler.
-`flow=xtls-rprx-vision` works for tested HTTP/HTTPS targets (padded server
-downlink is decoded), but client-side Vision padding/splice optimization is not
-implemented.
+`flow=xtls-rprx-vision` works for HTTP and HTTPS targets: the padded server
+downlink is decoded, and the XTLS direct-copy/splice switch (raw downlink after
+`CommandPaddingDirect`) is handled. Client-side Vision upload padding is not
+implemented; the server accepts the raw upload.
 
 ### Direct SOCKS5/SOCKS4/HTTP/HTTPS proxies
 
@@ -413,7 +414,8 @@ run manually against local Xray 26.12.22 VLESS/Trojan/VMess/Shadowsocks/
 Hysteria2/MASQUE servers for TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS,
 REALITY, QUIC and HTTP/3, including an HTTPS target. REALITY was checked for
 VLESS, Trojan and VMess (raw, gRPC and XHTTP), short IDs,
-`flow=xtls-rprx-vision` and through the proxy chain. XHTTP was checked in all
+`flow=xtls-rprx-vision` (including HTTPS targets, which exercise XTLS direct
+copy) and through the proxy chain. XHTTP was checked in all
 four modes with no TLS, TLS, REALITY and HTTP/3, with custom
 `extra`/placements/padding/header payloads, `downloadSettings`, `xmux`, and
 through proxy chains (H1/H2). VLESS Encryption was checked with X25519 and

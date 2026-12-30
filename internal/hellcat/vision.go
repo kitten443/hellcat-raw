@@ -26,11 +26,18 @@ const (
 // flow=xtls-rprx-vision mode applies to its downlink. Our upload is sent as-is;
 // Xray's VisionReader accepts it, while the padded downlink must be unpadded
 // before HTTP/TLS sees it.
+//
+// When the server detects TLS-in-TLS it sends CommandPaddingDirect and starts
+// writing the inner TLS stream directly to the TCP socket, dropping the outer
+// TLS/REALITY layer (XTLS splice/direct copy). In that case reads must switch
+// to the raw TCP connection; writes continue through the outer TLS layer.
 type visionConn struct {
 	net.Conn
 
-	uuid [16]byte
-	mu   sync.Mutex
+	uuid   [16]byte
+	raw    net.Conn
+	useRaw bool
+	mu     sync.Mutex
 
 	state      visionState
 	in         []byte
@@ -42,8 +49,8 @@ type visionConn struct {
 	paddingRem int
 }
 
-func newVisionConn(conn net.Conn, uuid [16]byte) net.Conn {
-	return &visionConn{Conn: conn, uuid: uuid, state: visionNeedUUID}
+func newVisionConn(conn net.Conn, uuid [16]byte, raw net.Conn) net.Conn {
+	return &visionConn{Conn: conn, uuid: uuid, raw: raw, state: visionNeedUUID}
 }
 
 func (c *visionConn) Read(p []byte) (int, error) {
@@ -56,8 +63,12 @@ func (c *visionConn) Read(p []byte) (int, error) {
 				break
 			}
 		}
+		src := c.Conn
+		if c.useRaw && c.raw != nil {
+			src = c.raw
+		}
 		raw := make([]byte, 32*1024)
-		n, err := c.Conn.Read(raw)
+		n, err := src.Read(raw)
 		if n > 0 {
 			c.in = append(c.in, raw[:n]...)
 			c.process()
@@ -151,6 +162,9 @@ func (c *visionConn) finishBlock() {
 		c.state = visionHeader
 		c.headerN = 0
 		return
+	}
+	if c.command == 2 && c.raw != nil {
+		c.useRaw = true
 	}
 	c.state = visionRaw
 }

@@ -12,7 +12,7 @@ HTTP-запрос.
 
 | Протокол | Транспорты | Примечания |
 |---|---|---|
-| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision`; VLESS Encryption (X25519/ML-KEM-768, native/xorpub/random, 0-RTT) |
+| VLESS | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3; `flow=xtls-rprx-vision`, включая direct-copy (splice) downlink; VLESS Encryption (X25519/ML-KEM-768, native/xorpub/random, 0-RTT) |
 | VMess | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | AEAD, `alterId` опционально, шифры `auto` / `aes-128-gcm` / `chacha20-poly1305` / `none`; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Trojan | TCP, WebSocket, HTTPUpgrade, gRPC, XHTTP, TLS, REALITY | SHA-224 пароль + команда + адрес/порт + CRLF; REALITY raw/gRPC/XHTTP; XHTTP H1/H2/H3 |
 | Shadowsocks | TCP | AEAD и Shadowsocks 2022; SIP003-плагины не поддерживаются |
@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.
 curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
 
 # готовый release из checkout
-sudo ./install.sh --prebuilt --version v0.8.3
+sudo ./install.sh --prebuilt --version v0.8.4
 
 # другой prefix / не ставить Go и утилиты
 sudo ./install.sh --prefix /opt
@@ -211,8 +211,10 @@ REALITY поддерживается для VLESS/VMess/Trojan поверх raw 
 
 Ограничения: `pqv`/ML-DSA-65 не реализован; при ошибке авторизации клиент
 возвращает ошибку и не эмулирует `spx` spider/fallback. `flow=xtls-rprx-vision`
-работает для проверенных HTTP/HTTPS-целей (padding сервера декодируется), но
-клиентская оптимизация padding/splice не реализована.
+работает для HTTP- и HTTPS-целей: padding сервера декодируется, а переключение
+XTLS direct-copy/splice (raw downlink после `CommandPaddingDirect`)
+обрабатывается. Клиентский Vision upload padding не реализован; сервер
+принимает raw upload.
 
 ### Прямые SOCKS5/SOCKS4/HTTP/HTTPS-прокси
 
@@ -407,7 +409,8 @@ Unit-тесты покрывают разбор ссылок, UUID и байты
 Интеграционные проверки вручную: локальные Xray 26.12.22 VLESS/Trojan/VMess/
 Shadowsocks/Hysteria2/MASQUE-серверы, TCP/WebSocket/HTTPUpgrade/gRPC/XHTTP/TLS/REALITY/QUIC/HTTP3
 и HTTPS-цель. REALITY проверен для VLESS, Trojan и VMess (raw, gRPC и XHTTP),
-short ID, `flow=xtls-rprx-vision` и через цепочку прокси. XHTTP проверен во всех
+short ID, `flow=xtls-rprx-vision` (включая HTTPS-цели, где работает XTLS direct
+copy) и через цепочку прокси. XHTTP проверен во всех
 четырёх режимах без TLS, с TLS, REALITY и HTTP/3, с кастомными
 `extra`/размещениями/padding/header-payload, `downloadSettings`, `xmux` и через
 цепочки прокси (H1/H2). VLESS Encryption проверен с ключами X25519 и ML-KEM-768,

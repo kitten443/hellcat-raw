@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.4] — 2026-12-30
+
+- Vision: implement XTLS direct-copy (splice) downlink. When the server sends
+  `CommandPaddingDirect`, the client now switches reads to the raw TCP socket
+  while keeping writes through the outer TLS/REALITY layer. This fixes
+  `tls: bad record MAC` on HTTPS targets with `flow=xtls-rprx-vision`
+  (about 23% success before; ~99.5% after).
+- Keep the underlying TCP connection for TLS/REALITY wrappers so direct-copy
+  mode can reach it.
+- Direct-copy unit test.
+- Retested ProxyScrape rotation pool: ~95% success with the first 20 proxies,
+  ~88% with the full 1262-proxy list on an HTTPS target (100 clients, 8s).
+
 ## [0.8.3] — 2026-12-30
 
 - `-proxy-file` is now a **rotation pool** by default: each new connection
