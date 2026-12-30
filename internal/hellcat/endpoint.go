@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode"
 
+	"sync/atomic"
+
 	"github.com/kitten443/hellcat-raw/internal/vlessenc"
 )
 
@@ -42,7 +44,9 @@ type Endpoint struct {
 	MTU               int
 	Proxy             *ProxySpec  // direct SOCKS/HTTP outbound (no VLESS/Trojan/etc.)
 	Upstreams         []ProxySpec // optional TCP proxy chain to reach this endpoint
-	ServiceName       string      // gRPC service name
+	ProxyRotate       bool        // pick one upstream per connection instead of chaining
+	upstreamNext      atomic.Uint64
+	ServiceName       string // gRPC service name
 	Encryption        *vlessenc.ClientInstance
 	XHTTPMode         string
 	XHTTP             *XHTTPConfig

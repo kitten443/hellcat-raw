@@ -18,7 +18,7 @@ Use it only on infrastructure you own or are explicitly allowed to test.
 | Hysteria2 | QUIC/UDP | TLS, auth, optional `obfs=salamander`; `mport` uses its first port |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic auth, `remoteDNS`; HTTP/3 only, no WARP/HTTP2 |
 | Direct proxy outbounds | TCP | SOCKS5/5h, SOCKS4/4a, HTTP and HTTPS proxies as the endpoint; user/password auth |
-| Upstream proxy chain | TCP | `-proxy`/`-proxy-file`: chain SOCKS5/4/HTTP/HTTPS before the endpoint |
+| Upstream proxy chain / pool | TCP | `-proxy` repeated = chain; `-proxy-file` = rotation pool (one proxy per connection), `-proxy-chain-file` = chain from file; SOCKS5/4/HTTP/HTTPS |
 
 Not implemented yet: XDRIVE, mKCP, TUIC, WireGuard, UDP and MASQUE over
 HTTP/2 or WARP. Those need Xray-specific transports or more networking
@@ -45,7 +45,7 @@ curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.
 curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
 
 # prebuilt from the checkout
-sudo ./install.sh --prebuilt --version v0.8.2
+sudo ./install.sh --prebuilt --version v0.8.3
 
 # custom prefix / skip installing tools/Go
 sudo ./install.sh --prefix /opt
@@ -261,14 +261,31 @@ last hop connects to the hellcat-raw endpoint.
   -proxy 'https://proxy3.example.com:443' \
   -clients 100 -duration 30s
 
-# Read the chain from a file (one URL per line; comments and blank lines ignored)
+# Rotation pool from a file: one proxy per new connection
+# (proxy.txt can be a downloaded proxy list, one URL per line)
 ./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
-  -proxy-file chain.txt -clients 100 -duration 30s
+  -proxy-file proxy.txt -clients 100 -duration 30s
+
+# Explicit chain from a file (all entries are hops in order)
+./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
+  -proxy-file chain.txt -proxy-chain-file -clients 100 -duration 30s
+
+# Rotate repeated -proxy flags instead of chaining them
+./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
+  -proxy 'socks5://p1:1080' -proxy 'socks5://p2:1080' -proxy-rotate \
+  -clients 100 -duration 30s
 ```
 
 Proxy schemes: `socks5://`, `socks5h://`, `socks://` (SOCKS5), `socks4://`,
 `socks4a://`, `http://`, `https://`. Credentials use `user:pass@`. HTTPS
 proxies use TLS and the global `-insecure` setting.
+
+Important: `-proxy-file` is a **rotation pool by default** — each new
+connection picks one proxy (round-robin). It is not a chain unless you pass
+`-proxy-chain-file`. This matters for downloaded lists: a 1000-entry free-proxy
+list used as a chain will fail almost always; used as a pool, each connection
+gets one candidate. Free lists are mostly dead: test with `-verbose` and keep
+only live proxies before running 1000 workers.
 
 `-proxy` only works for TCP-based protocols/transports (VLESS, VMess, Trojan,
 Shadowsocks, direct proxies). Hysteria2 and MASQUE use UDP/QUIC and are rejected
@@ -330,7 +347,10 @@ are not generated.
 | `-url` | — | One proxy link, including direct `socks5://`, `socks4://`, `http://` or `https://` proxies. |
 | `-list` | — | File with links (`-` = stdin). |
 | `-proxy` | — | Upstream TCP proxy URL; repeatable, chained in order. |
-| `-proxy-file` | — | File with upstream proxy URLs; one per line (`-` = stdin). |
+| `-proxy-file` | — | File with upstream proxy URLs; **rotation pool** (one per new connection) by default (`-` = stdin). |
+| `-proxy-chain-file` | false | Treat every `-proxy-file` entry as one chain hop instead of a rotation pool. |
+| `-proxy-rotate` | false | Rotate repeated `-proxy` flags (one per connection) instead of chaining them. |
+| `-verbose` | false | Log the first 100 request errors (the first 5 are always logged). |
 | `-proto` | `vless` | Legacy mode: `vless`, `vmess`, `trojan`, `ss`, `hysteria2`, `masque`. |
 | `-server` | `127.0.0.1` | Legacy mode server. |
 | `-port` | `443` | Legacy mode server port. |

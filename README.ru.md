@@ -19,7 +19,7 @@ HTTP-запрос.
 | Hysteria2 | QUIC/UDP | TLS, auth, опционально `obfs=salamander`; из `mport` берётся первый порт |
 | MASQUE | HTTP/3 CONNECT-IP | TLS, HTTP Basic, `remoteDNS`; только HTTP/3, без WARP/HTTP2 |
 | Прямые прокси | TCP | SOCKS5/5h, SOCKS4/4a, HTTP и HTTPS как endpoint; логин/пароль |
-| Цепочка прокси | TCP | `-proxy`/`-proxy-file`: SOCKS5/4/HTTP/HTTPS перед endpoint |
+| Цепочка / пул прокси | TCP | `-proxy` повторяется = цепочка; `-proxy-file` = пул (один прокси на соединение), `-proxy-chain-file` = цепочка из файла; SOCKS5/4/HTTP/HTTPS |
 
 Пока не реализованы: XDRIVE, mKCP, TUIC, WireGuard, UDP и MASQUE поверх HTTP/2
 или WARP. Для них нужен Xray-специфичный транспорт или
@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.
 curl -fsSL https://raw.githubusercontent.com/kitten443/hellcat-raw/main/install.sh | bash -s -- --user
 
 # готовый release из checkout
-sudo ./install.sh --prebuilt --version v0.8.2
+sudo ./install.sh --prebuilt --version v0.8.3
 
 # другой prefix / не ставить Go и утилиты
 sudo ./install.sh --prefix /opt
@@ -258,14 +258,31 @@ L
   -proxy 'https://proxy3.example.com:443' \
   -clients 100 -duration 30s
 
-# Цепочка из файла (по одному URL на строку; комментарии и пустые строки игнорируются)
+# Пул из файла: один прокси на каждое новое соединение
+# (proxy.txt может быть скачанным списком, по одному URL на строку)
 ./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
-  -proxy-file chain.txt -clients 100 -duration 30s
+  -proxy-file proxy.txt -clients 100 -duration 30s
+
+# Явная цепочка из файла (все строки — последовательные хопы)
+./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
+  -proxy-file chain.txt -proxy-chain-file -clients 100 -duration 30s
+
+# Ротация повторяющихся -proxy вместо цепочки
+./hellcat-raw -url 'vless://UUID@node.example.com:443#node' \
+  -proxy 'socks5://p1:1080' -proxy 'socks5://p2:1080' -proxy-rotate \
+  -clients 100 -duration 30s
 ```
 
 Схемы: `socks5://`, `socks5h://`, `socks://` (SOCKS5), `socks4://`, `socks4a://`,
 `http://`, `https://`. Логин/пароль — через `user:pass@`. HTTPS-прокси
 использует TLS и глобальный `-insecure`.
+
+Важно: `-proxy-file` по умолчанию — **пул для ротации**, а не цепочка. Каждое
+новое соединение выбирает один прокси (round-robin). Цепочка из файла — только
+с `-proxy-chain-file`. Для скачанных списков это критично: 1000 свободных
+прокси, выстроенных в цепочку, почти всегда не работают; в режиме пула каждое
+соединение получает одного кандидата. Свободные списки в основном мёртвые:
+проверяй через `-verbose` и оставляй живые прокси перед запуском 1000 воркеров.
 
 `-proxy` работает только для TCP-протоколов/транспортов (VLESS, VMess, Trojan,
 Shadowsocks, прямые прокси). Hysteria2 и MASQUE используют UDP/QUIC и с
@@ -327,7 +344,10 @@ Shadowsocks, прямые прокси). Hysteria2 и MASQUE использую�
 | `-url` | — | Одна ссылка, включая прямые `socks5://`, `socks4://`, `http://`, `https://` прокси. |
 | `-list` | — | Файл со ссылками (`-` = stdin). |
 | `-proxy` | — | Upstream TCP-прокси; можно повторять, образует цепочку. |
-| `-proxy-file` | — | Файл с upstream-прокси (по одному URL на строку; `-` = stdin). |
+| `-proxy-file` | — | Файл с upstream-прокси; по умолчанию **пул ротации** (один прокси на новое соединение; `-` = stdin). |
+| `-proxy-chain-file` | false | Все записи `-proxy-file` считать одним цепочным хопом. |
+| `-proxy-rotate` | false | Ротировать повторяющиеся `-proxy` (по одному на соединение) вместо цепочки. |
+| `-verbose` | false | Логировать первые 100 ошибок запросов (первые 5 логируются всегда). |
 | `-proto` | `vless` | Legacy-режим: `vless`, `vmess`, `trojan`, `ss`, `hysteria2`, `masque`. |
 | `-server` | `127.0.0.1` | Сервер в legacy-режиме. |
 | `-port` | `443` | Порт в legacy-режиме. |

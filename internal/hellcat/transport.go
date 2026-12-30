@@ -36,7 +36,7 @@ func dialServerTCP(ctx context.Context, ep *Endpoint) (net.Conn, error) {
 	if len(ep.Upstreams) == 0 {
 		return (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext(ctx, "tcp", ep.address())
 	}
-	return dialProxyChain(ctx, ep.Upstreams, ep.address())
+	return dialProxyChain(ctx, ep.upstreamChain(), ep.address())
 }
 
 func dialUpstream(ctx context.Context, ep *Endpoint) (net.Conn, error) {

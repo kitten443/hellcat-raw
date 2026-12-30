@@ -29,14 +29,16 @@ type RunOptions struct {
 	Target   string
 	Insecure bool
 	Timeout  time.Duration
+	Verbose  bool
 }
 
 type runner struct {
-	opts    RunOptions
-	success uint64
-	fail    uint64
-	bytes   uint64
-	start   time.Time
+	opts      RunOptions
+	success   uint64
+	fail      uint64
+	bytes     uint64
+	errorLogs uint64
+	start     time.Time
 }
 
 type proxyClient struct {
@@ -103,7 +105,7 @@ func run(ctx context.Context, endpoints []*Endpoint, opts RunOptions) error {
 						return
 					}
 				}
-				ok, n := r.doRequest(ctx, pc.client, buf)
+				ok, n, err := r.doRequest(ctx, pc.client, buf)
 				if n > 0 {
 					atomic.AddUint64(&r.bytes, uint64(n))
 				}
@@ -111,6 +113,15 @@ func run(ctx context.Context, endpoints []*Endpoint, opts RunOptions) error {
 					atomic.AddUint64(&r.success, 1)
 				} else {
 					atomic.AddUint64(&r.fail, 1)
+					if err != nil && ctx.Err() == nil {
+						limit := uint64(5)
+						if r.opts.Verbose {
+							limit = 100
+						}
+						if atomic.AddUint64(&r.errorLogs, 1) <= limit {
+							logf("request failed: %v", err)
+						}
+					}
 					if !sleepCtx(ctx, 100*time.Millisecond) {
 						return
 					}
@@ -142,23 +153,28 @@ func run(ctx context.Context, endpoints []*Endpoint, opts RunOptions) error {
 	return nil
 }
 
-func (r *runner) doRequest(ctx context.Context, client *http.Client, buf []byte) (bool, int64) {
+func (r *runner) doRequest(ctx context.Context, client *http.Client, buf []byte) (bool, int64, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, r.opts.Timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, r.opts.Target, nil)
 	if err != nil {
-		return false, 0
+		return false, 0, err
 	}
 	req.Header.Set("User-Agent", defaultUserAgents[rand.IntN(len(defaultUserAgents))])
 	req.Header.Set("Accept-Encoding", "identity")
 	resp, err := client.Do(req)
 	if err != nil {
-		return false, 0
+		return false, 0, err
 	}
 	defer resp.Body.Close()
 	n, err := io.CopyBuffer(io.Discard, resp.Body, buf)
-	ok := err == nil && resp.StatusCode >= 200 && resp.StatusCode < 400
-	return ok, n
+	if err != nil {
+		return false, n, err
+	}
+	if resp.StatusCode >= 400 {
+		return false, n, fmt.Errorf("target returned %s", resp.Status)
+	}
+	return true, n, nil
 }
 
 func newHTTPClient(proxy Proxy, insecure bool) *http.Client {

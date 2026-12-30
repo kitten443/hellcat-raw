@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.3] — 2026-12-30
+
+- `-proxy-file` is now a **rotation pool** by default: each new connection
+  picks one upstream proxy (round-robin). This matches ProxyScrape-style lists;
+  previously all entries were chained, so a 1262-proxy list became a
+  1262-hop chain and failed.
+- `-proxy-chain-file` restores the old chain-from-file behavior.
+- `-proxy-rotate` rotates repeated `-proxy` flags.
+- Request errors: first 5 are logged by default, `-verbose` logs the first 100.
+- Rotation unit test and documentation.
+
 ## [0.8.2] — 2026-12-30
 
 - `-duration` and `-timeout` now accept bare seconds (`-duration 1000` =

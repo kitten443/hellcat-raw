@@ -29,3 +29,21 @@ func TestDurationFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestUpstreamRotation(t *testing.T) {
+	ep := &Endpoint{
+		Upstreams:   []ProxySpec{{Host: "a"}, {Host: "b"}, {Host: "c"}},
+		ProxyRotate: true,
+	}
+	want := []string{"a", "b", "c", "a"}
+	for _, w := range want {
+		got := ep.upstreamChain()
+		if len(got) != 1 || got[0].Host != w {
+			t.Fatalf("upstreamChain() = %+v, want %s", got, w)
+		}
+	}
+	ep.ProxyRotate = false
+	if got := ep.upstreamChain(); len(got) != 3 {
+		t.Fatalf("chain mode = %+v, want all 3", got)
+	}
+}

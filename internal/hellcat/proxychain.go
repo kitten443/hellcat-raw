@@ -79,11 +79,26 @@ func parseProxySpec(raw string, insecure bool) (ProxySpec, error) {
 }
 
 type directProxy struct {
-	chain []ProxySpec
+	ep *Endpoint
 }
 
 func (p *directProxy) DialContext(ctx context.Context, _, addr string) (net.Conn, error) {
-	return dialProxyChain(ctx, p.chain, addr)
+	ups := p.ep.upstreamChain()
+	chain := make([]ProxySpec, 0, len(ups)+1)
+	chain = append(chain, ups...)
+	chain = append(chain, *p.ep.Proxy)
+	return dialProxyChain(ctx, chain, addr)
+}
+
+// upstreamChain returns the upstream hops for one new connection. In chain mode
+// all entries are used; in rotation mode one entry is selected per connection
+// (round-robin).
+func (e *Endpoint) upstreamChain() []ProxySpec {
+	if !e.ProxyRotate || len(e.Upstreams) <= 1 {
+		return e.Upstreams
+	}
+	i := (e.upstreamNext.Add(1) - 1) % uint64(len(e.Upstreams))
+	return e.Upstreams[i : i+1]
 }
 
 func (p *directProxy) Close() error { return nil }
@@ -349,29 +364,50 @@ func (s *stringList) Set(value string) error {
 }
 
 func loadProxySpecs(flags []string, file string, insecure bool) ([]ProxySpec, error) {
-	raw := append([]string(nil), flags...)
-	if file != "" {
-		var data []byte
-		var err error
-		if file == "-" {
-			data, err = io.ReadAll(os.Stdin)
-		} else {
-			data, err = os.ReadFile(file)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read proxy file: %w", err)
-		}
-		for line := range strings.SplitSeq(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			raw = append(raw, line)
-		}
+	specs, err := parseProxyFlags(flags, insecure)
+	if err != nil {
+		return nil, err
 	}
-	specs := make([]ProxySpec, 0, len(raw))
-	for _, item := range raw {
+	fileSpecs, err := loadProxyFile(file, insecure)
+	if err != nil {
+		return nil, err
+	}
+	return append(specs, fileSpecs...), nil
+}
+
+func parseProxyFlags(flags []string, insecure bool) ([]ProxySpec, error) {
+	specs := make([]ProxySpec, 0, len(flags))
+	for _, item := range flags {
 		spec, err := parseProxySpec(item, insecure)
+		if err != nil {
+			return nil, err
+		}
+		specs = append(specs, spec)
+	}
+	return specs, nil
+}
+
+func loadProxyFile(file string, insecure bool) ([]ProxySpec, error) {
+	if file == "" {
+		return nil, nil
+	}
+	var data []byte
+	var err error
+	if file == "-" {
+		data, err = io.ReadAll(os.Stdin)
+	} else {
+		data, err = os.ReadFile(file)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read proxy file: %w", err)
+	}
+	var specs []ProxySpec
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		spec, err := parseProxySpec(line, insecure)
 		if err != nil {
 			return nil, err
 		}

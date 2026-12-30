@@ -26,7 +26,10 @@ func Main(version string) {
 	list := flag.String("list", "", "file with one proxy link per line ('-' reads stdin)")
 	var proxyFlags stringList
 	flag.Var(&proxyFlags, "proxy", "upstream TCP proxy URL (socks5://, socks4://, http://, https://); repeat for a chain")
-	proxyFile := flag.String("proxy-file", "", "file with upstream proxy URLs, one per line")
+	proxyFile := flag.String("proxy-file", "", "file with upstream proxy URLs; used as a rotation pool by default")
+	proxyRotate := flag.Bool("proxy-rotate", false, "pick one upstream proxy per connection from repeated -proxy flags")
+	proxyChainFile := flag.Bool("proxy-chain-file", false, "treat all entries from -proxy-file as one chain (old behavior)")
+	verbose := flag.Bool("verbose", false, "log the first 100 request errors")
 	proto := flag.String("proto", "vless", "legacy mode protocol: vless, vmess, trojan, ss, hysteria2, masque")
 	server := flag.String("server", "127.0.0.1", "legacy mode server address")
 	port := flag.Int("port", 443, "legacy mode server port")
@@ -120,14 +123,40 @@ func Main(version string) {
 		logf("no proxy links found")
 		os.Exit(2)
 	}
-	upstreams, err := loadProxySpecs(proxyFlags, *proxyFile, *insecure)
+	if *proxyChainFile && *proxyRotate {
+		logf("-proxy-chain-file and -proxy-rotate cannot be combined")
+		os.Exit(2)
+	}
+	if *proxyChainFile && *proxyFile == "" {
+		logf("-proxy-chain-file requires -proxy-file")
+		os.Exit(2)
+	}
+	flagSpecs, err := parseProxyFlags(proxyFlags, *insecure)
 	if err != nil {
 		logf("%v", err)
 		os.Exit(2)
 	}
+	fileSpecs, err := loadProxyFile(*proxyFile, *insecure)
+	if err != nil {
+		logf("%v", err)
+		os.Exit(2)
+	}
+	upstreams := append(append([]ProxySpec(nil), flagSpecs...), fileSpecs...)
+	rotate := *proxyRotate
+	if len(fileSpecs) > 0 && len(flagSpecs) == 0 {
+		rotate = !*proxyChainFile
+	}
+	if len(upstreams) > 0 {
+		if rotate {
+			logf("upstream pool: %d proxies, one per connection", len(upstreams))
+		} else {
+			logf("upstream chain: %d proxies", len(upstreams))
+		}
+	}
 	for _, ep := range endpoints {
 		if len(upstreams) > 0 {
 			ep.Upstreams = upstreams
+			ep.ProxyRotate = rotate
 		}
 		if ep.Proxy != nil {
 			ep.Proxy.Insecure = ep.Insecure
@@ -149,6 +178,7 @@ func Main(version string) {
 		Target:   targetURL,
 		Insecure: *insecure,
 		Timeout:  timeout.d,
+		Verbose:  *verbose,
 	}); err != nil {
 		logf("%v", err)
 		os.Exit(1)
